@@ -38,6 +38,28 @@ I built it because GPU-PV only works on Hyper-V/HCS with version-locked Windows 
 - **OS-sandboxed native LLM serving (`[[llm]]`):** Host-managed LLM servers run under a Low-Integrity (`S-1-16-4096`) or restricted token, `STARTUPINFOEXA` handle allowlist and process mitigation policies (DEP, SEHOP, ASLR, no remote/low-label image loads), allowlisted child environment (`env_pass`), Job Object UI/RAM/CPU caps, and a 3-trip crash/VRAM watchdog.
 - **Multi-format auto-offload planning (`ngl = "auto"`):** Inspects `.gguf`, `.safetensors`, and `.onnx` headers before launch to compute layer counts and fit the maximum GPU layers inside `vram_budget`, spilling remaining layers to system RAM.
 
+```text
++-----------------------------------------------------------------------------+
+|                    LOW-LATENCY & SECURITY ARCHITECTURE                      |
++-----------------------------------------------------------------------------+
+| GUEST VM                               HOST (hostd.exe)                     |
+|                                                                             |
+|  App -> libnvfwd.so / nvcuda.dll       1. Network & Guard                   |
+|          |                              - allow_ip peer filter              |
+|          +- GM_BATCH_KB (64 KiB)        - max_ops_sec / max_consec_err      |
+|          +- GM_FLAG_NO_REPLY            - max_alloc / max_total / max_grid  |
+|          +- timeline-signal sync       2. Low-Latency Execution             |
+|                |                        - WSABUF scatter-gather I/O         |
+|         TCP / VMCI (vsock)              - Per-GPU sched + idle_borrow       |
+|                |                        - Pre-zeroed VRAM pool (<=64 MiB)   |
+|                +---------------------> 3. OS Sandbox ([[llm]] & hostd)      |
+|                                         - Low-Integrity token (S-1-16-4096) |
+|                                         - Job Object (RAM/CPU/UI/max_procs) |
+|                                         - STARTUPINFOEXA (DEP/SEHOP/ASLR)   |
+|                                         - Zero-on-alloc / zero-on-free      |
++-----------------------------------------------------------------------------+
+```
+
 ## Requirements and feature-specific dependencies
 
 ### Core requirements (always required)
