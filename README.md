@@ -8,7 +8,7 @@
 |_| |_| \_/ |_|     \_/\_/ \__,_|
 </pre>
 
-**Networked CUDA, cuDNN, Vulkan & NVML forwarding, multi-GPU partitioning, and OS-sandboxed LLM serving for VMs and containers.**
+**GPU API forwarding, multi-GPU partitioning, and OS-sandboxed LLM serving for VMs and containers.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Language: C / C++](https://img.shields.io/badge/Language-C%20%2F%20C%2B%2B-512bd4.svg)](#building)
@@ -34,7 +34,7 @@ I built it because GPU-PV only works on Hyper-V/HCS with version-locked Windows 
 - **Low-latency configurable batching (`GM_BATCH_KB`) and timeline-signal sync:** Non-blocking launches and async H2D copies (`async_h2d_max`) batch into 64 KiB frames by default (`GM_BATCH_KB=64`, tunable `0..1024`, `0` = immediate send) and pipeline over `WSABUF` scatter-gather I/O, synchronizing only on D2H reads or explicit sync barriers.
 - **Per-GPU scheduling and host responsiveness:** Each physical GPU has an independent scheduler queue (`g_sdevs[]`), weighted time-slicing (`slice_ms`, `idle_ms`), idle quota borrowing (`idle_borrow`), and automatic yielding (`host_yield_util`) when local host GPU usage rises.
 - **Driver-version independence:** Guest shims talk a fixed packed binary protocol (`proto/nvfwd.h`) rather than kernel WDDM escapes, so Linux and Windows guests do not need matching NVIDIA driver versions.
-- **Fail-closed quotas and zero-on-alloc isolation:** Every client and partition enforces `max_alloc`, `max_total`, `max_ptx`, `max_grid`, `max_block`, rate limits (`max_ops_sec`), error circuit breakers (`max_consec_err`), optional peer IP allowlisting (`allow_ip`), and zeroing of newly allocated device/host memory.
+- **Fail-closed quotas, pre-zeroed VRAM pool, and zero-on-alloc isolation:** Every client and partition enforces `max_alloc`, `max_total`, `max_ptx`, `max_grid`, `max_block`, rate limits (`max_ops_sec`), error circuit breakers (`max_consec_err`), optional peer IP allowlisting (`allow_ip`), and zeroing of newly allocated device/host memory. Freed buffers (`<= 16 MiB`, up to `64 MiB` total) are zeroed on free and reused from a host-side pool, alongside startup CUDA primary-context pre-warming.
 - **OS-sandboxed native LLM serving (`[[llm]]`):** Host-managed LLM servers run under a Low-Integrity (`S-1-16-4096`) or restricted token, `STARTUPINFOEXA` handle allowlist and process mitigation policies (DEP, SEHOP, ASLR, no remote/low-label image loads), allowlisted child environment (`env_pass`), Job Object UI/RAM/CPU caps, and a 3-trip crash/VRAM watchdog.
 - **Multi-format auto-offload planning (`ngl = "auto"`):** Inspects `.gguf`, `.safetensors`, and `.onnx` headers before launch to compute layer counts and fit the maximum GPU layers inside `vram_budget`, spilling remaining layers to system RAM.
 
@@ -209,11 +209,14 @@ bash tools/build.sh
 
 # 3. Windows guest shims -> build/win/nvcuda.dll, build/win/nvfwd_vk.dll, build/win/cudnn64_9.dll
 bash tools/build_win.sh
+
+# 4. Linux host daemon (cloud/Colab NVIDIA GPUs) -> build/hostd
+bash tools/build_host_linux.sh
 ```
 
 ## Limitations
 
-- **Windows host only:** `hostd.exe` targets Windows 10/11 hosts (`winsock2`, DXGI, Job Objects, Windows tokens). Guest shims run on both Linux and Windows.
+- **Windows-only `[[llm]]` & DXGI:** `[[llm]]` OS sandboxing (Low-Integrity token + Job Objects) and DXGI multi-vendor GPU enumeration target Windows 10/11 hosts. Core CUDA/cuBLAS/Vulkan/NVML forwarding (`hostd`) builds on both Windows (`build_host.sh`) and Linux (`build_host_linux.sh`), and guest shims run on both Linux and Windows.
 - **Compute-focused forwarding:** Covers CUDA Driver API, cuBLAS/cuBLASLt, cuDNN v9 (Conv2D/BatchNorm), Vulkan Compute, and NVML. DirectX 12 / DXGI / OpenGL display rendering and TensorRT `.engine` execution are not forwarded to guests.
 - **No host-side path expansion in `[[llm]]`:** Use explicit paths or paths relative to `hostd.exe` in `exe` and `args`; shell metacharacters (`"`, `&`, `|`, `;`, `<`, `>`) are rejected in `append_args`.
 
