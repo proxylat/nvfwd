@@ -1,0 +1,6 @@
+/* Fake libcudnn.so.9 exports: tag cudnn* with the version torch links
+ * against (libcudnn.so.9), so versioned DT_NEEDED refs bind quietly. */
+libcudnn.so.9 {
+  global: cudnn*;
+  local: *;
+};

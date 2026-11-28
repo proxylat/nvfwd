@@ -1,0 +1,4 @@
+# Local-only config. Copy to nvfwd.conf (same dir, untracked) and fill in.
+# Never commit the filled copy.
+NVFWD_HOST=127.0.0.1
+NVFWD_PORT=27182

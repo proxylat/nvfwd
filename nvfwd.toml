@@ -1,0 +1,92 @@
+# nvFwd host daemon default configuration.
+# Precedence: CLI flags > environment variables > nvfwd.toml > compiled defaults.
+# Load a custom file via --config <path> or GM_CONFIG=<path>.
+
+[server]
+port = ""
+bind = ""
+vsock = false
+log = "info"
+realtime = true
+async_pipeline = true
+async_h2d_max = "4M"
+io_timeout_sec = 120
+d2h_compress = "none"
+d2h_compress_min = "16K"
+
+[limits]
+max_alloc = "4096M"
+max_total = "4096M"
+max_ptx = "48M"
+max_grid = 2147483647
+max_block = 1024
+
+[security]
+max_ops_sec = 20000
+max_consec_err = 64
+max_clients = 32
+unsafe_ops = false
+
+[monitor]
+max_temp = 85
+max_gpu_util = 0
+max_vram = 0
+max_allocs = 0
+
+[scheduler]
+slice_ms = 20
+idle_ms = 2
+part_vram = 0
+part_weight = 50
+mod_cache_max = 256
+mod_cache_dir = "mod_cache"
+host_yield_util = 80
+idle_borrow = true
+
+[mask]
+gpu_fakename = "NVIDIA Geforce RTX 5090"
+mask_vram = true
+mask_ids = true
+mask_info = true
+
+# Optional GPU partitions (equivalent to repeatable --part <port>:<vram_pct>:<weight>[:<gpu>]):
+# [[partitions]]
+# gpu = 0
+# port = 27185
+# vram = "2500M"     # or vram_pct = 50
+# weight = 70
+#
+# [[partitions]]
+# gpu = 1            # supports secondary NVIDIA / AMD / Intel GPUs
+# port = 27186
+# vram_pct = 50
+# weight = 30
+
+[host]
+# allow_ip = "<guest-vm-ip>"
+
+# Sandboxed LLM runner: use [llm] for a single server, or repeatable [[llm]] for
+# concurrent multi-model / multi-GPU / partial-offload servers:
+#
+# [[llm]]
+# name = "fast-2b"
+# gpu = 0
+# backend = "auto"         # auto | cuda | vulkan | cpu
+# vram_budget = "1800M"
+# max_ram = "4G"
+# priority = "high"
+# sandbox_level = "low"    # low | restricted
+# exe = "llama-server.exe"
+# args = "-m models/Qwen3-2B-Q6_K.gguf -ngl 99 -c 8192 -np 1 -fa on -ctk q8_0 -ctv q8_0 --port 18089 --host 0.0.0.0"
+#
+# [[llm]]
+# name = "coder-8b"
+# gpu = 0
+# vram_budget = "2500M"
+# ngl = "auto"             # auto-calculates -ngl from GGUF header (~2.5GB VRAM + rest in RAM)
+# max_ram = "8G"
+# cpu_pct = 70             # cap CPU-offloaded layers so host + fast-2b stay responsive
+# priority = "below_normal"
+# sandbox_level = "low"
+# exe = "llama-server.exe"
+# args = "-m models/Qwen3-8B-Q4_K_M.gguf -c 8192 -np 1 -fa on -ctk q8_0 -ctv q8_0 --port 18090 --host 0.0.0.0"

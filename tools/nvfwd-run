@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+NVFWD_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -f "${NVFWD_DIR}/tools/nvfwd.conf" ]; then . "${NVFWD_DIR}/tools/nvfwd.conf"; fi
+export GPUMIXER_HOST="${GPUMIXER_HOST:-${NVFWD_HOST:-127.0.0.1}}"
+export LD_LIBRARY_PATH="${NVFWD_DIR}/build:${LD_LIBRARY_PATH:-}"
+export LD_PRELOAD="${NVFWD_DIR}/build/libnvfwd.so"
+export GGML_CUDA_NO_PINNED="${GGML_CUDA_NO_PINNED:-1}"
+exec "$@"
