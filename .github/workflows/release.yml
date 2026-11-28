@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+
+      - name: Build binaries
+        run: |
+          bash tools/build_host.sh
+          bash tools/build_win.sh
+          bash tools/build.sh
+          bash tools/build_host_linux.sh
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            build/win/hostd.exe
+            build/win/nvcuda.dll
+            build/win/nvfwd_vk.dll
+            build/win/nvfwd_vk_icd.json
+            build/win/cudnn64_9.dll
+            build/win/nvml.dll
+            build/win/nvidia-smi.exe
+            nvfwd.toml
+            build/libnvfwd.so
+            build/libcudnn.so.9
+            build/libvulkan_nvfwd.so
+            build/hostd
