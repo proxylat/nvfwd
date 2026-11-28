@@ -1415,12 +1415,41 @@ static void con_dispatch(char *line)
 }
 
 #ifndef _WIN32
+static DWORD WINAPI con_thr_posix(LPVOID arg)
+{
+    char line[256];
+    (void)arg;
+    while (g_con_run && (!g_stop_ptr || !*g_stop_ptr)) {
+        struct pollfd pfd;
+        pfd.fd = STDIN_FILENO;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 200) <= 0) continue;
+        if (!(pfd.revents & POLLIN)) break;
+        if (!fgets(line, sizeof line, stdin)) break;
+        con_dispatch(line);
+    }
+    return 0;
+}
+
 void guard_con_start(volatile LONG *stop_flag, gm_drop_fn drop_cb)
 {
     g_stop_ptr = stop_flag;
     g_drop_cb = drop_cb;
+    if (!isatty(STDIN_FILENO)) return;
+    g_con_run = 1;
+    g_con_thr = CreateThread(NULL, 0, con_thr_posix, NULL, 0, NULL);
 }
-void guard_con_stop(void) {}
+
+void guard_con_stop(void)
+{
+    g_con_run = 0;
+    if (g_con_thr) {
+        WaitForSingleObject(g_con_thr, 500);
+        CloseHandle(g_con_thr);
+        g_con_thr = NULL;
+    }
+}
 #else
 static int con_ready_char(HANDLE hin)
 {

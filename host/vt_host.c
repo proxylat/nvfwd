@@ -49,13 +49,16 @@ static int handle_vt_hello(SOCKET s, gm_client_t *cl, uint32_t op,
     r.gpu_idx = gidx;
     r.part_id = cl ? cl->part_id : 0u;
     if (gi) {
+        const char *fname = guard_mask_name();
         r.vendor_id = gi->vendor_id;
-        r.device_id = gi->device_id;
+        r.device_id = (g_cfg.mask_ids || g_cfg.mask_info) ? 0u : gi->device_id;
         r.vram_total = (cl && cl->part_vram_bytes > 0)
             ? cl->part_vram_bytes : gi->vram_total;
+        if (g_cfg.mask_vram || g_cfg.mask_info)
+            guard_mask_mem(cl, &r.vram_total, NULL);
         r.cuda_idx = gi->cuda_idx;
         r.vk_idx = gi->vk_idx;
-        snprintf(r.gpu_name, sizeof r.gpu_name, "%s", gi->name);
+        snprintf(r.gpu_name, sizeof r.gpu_name, "%s", fname ? fname : gi->name);
     } else {
         r.cuda_idx = -1;
         r.vk_idx = -1;
@@ -92,9 +95,10 @@ static int handle_vt_gpu_info(SOCKET s, gm_client_t *cl, uint32_t op,
     r.status = GM_OK;
     r.gpu_idx = gidx;
     if (gi) {
+        const char *fname = guard_mask_name();
         r.vendor_id = gi->vendor_id;
-        r.device_id = gi->device_id;
-        snprintf(r.gpu_name, sizeof r.gpu_name, "%s", gi->name);
+        r.device_id = (g_cfg.mask_ids || g_cfg.mask_info) ? 0u : gi->device_id;
+        snprintf(r.gpu_name, sizeof r.gpu_name, "%s", fname ? fname : gi->name);
         if (gpu_enum_query_vram(gidx, &used, &total) == 0) {
             r.vram_used = used;
             r.vram_total = total;
@@ -108,12 +112,18 @@ static int handle_vt_gpu_info(SOCKET s, gm_client_t *cl, uint32_t op,
                 r.gpu_util = ms.gpu_util;
                 r.power_mw = ms.power_mw;
                 r.power_cap_mw = ms.power_cap_mw;
-                snprintf(r.drv_ver, sizeof r.drv_ver, "%s", ms.drv_ver);
+                snprintf(r.drv_ver, sizeof r.drv_ver, "%s",
+                         g_cfg.mask_info ? "000.00" : ms.drv_ver);
             }
         }
     }
     if (cl && cl->part_vram_bytes > 0)
         r.vram_total = cl->part_vram_bytes;
+    if (g_cfg.mask_vram || g_cfg.mask_info) {
+        uint64_t mf = 0;
+        guard_mask_mem(cl, &r.vram_total, &mf);
+        r.vram_used = (r.vram_total > mf) ? (r.vram_total - mf) : 0;
+    }
     return reply_cb(s, op, &r, sizeof r, NULL, 0);
 }
 

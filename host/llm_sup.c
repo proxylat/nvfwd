@@ -1,7 +1,366 @@
 #include "llm_sup.h"
 #ifndef _WIN32
-int llm_sup_init(int argc, char **argv) { (void)argc; (void)argv; return 0; }
-void llm_sup_fini(void) {}
+#include "gguf_plan.h"
+#include "mon.h"
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <linux/landlock.h>
+#endif
+
+#define hlog(...) do { printf(__VA_ARGS__); fflush(stdout); } while (0)
+#define GM_MAX_LLMS 8u
+
+typedef struct {
+    int active;
+    char name[64];
+    char exe[512];
+    char args[1536];
+    char append_args[512];
+    int gpu;
+    uint64_t vram_budget;
+    int ngl_auto;
+    int ngl_override;
+    uint64_t max_ram;
+    unsigned max_procs;
+    unsigned max_temp;
+    int use_landlock;
+    char env_pass[256];
+    char eff_args[1792];
+    pid_t pid;
+    pthread_t wd_thr;
+    int wd_started;
+} llm_lx_t;
+
+static llm_lx_t g_lx[GM_MAX_LLMS];
+static unsigned g_lx_n = 0;
+static volatile int g_lx_stop = 0;
+
+static uint64_t lx_parse_size(const char *s)
+{
+    char *end = NULL;
+    unsigned long long v;
+    uint64_t m = 1;
+    if (!s || !*s) return 0;
+    v = strtoull(s, &end, 10);
+    if (end == s) return 0;
+    if (*end) {
+        char c = (char)toupper((unsigned char)*end);
+        if (end[1] != '\0') return 0;
+        if (c == 'K') m = 1024ULL;
+        else if (c == 'M') m = 1024ULL * 1024ULL;
+        else if (c == 'G') m = 1024ULL * 1024ULL * 1024ULL;
+        else return 0;
+    }
+    return (uint64_t)v * m;
+}
+
+static void lx_extract_model(const char *args, char *out, size_t cap)
+{
+    const char *flags[] = {"-m ", "--model ", "--model-path ", "--onnx "};
+    unsigned i;
+    out[0] = '\0';
+    for (i = 0; i < 4; i++) {
+        const char *p = strstr(args, flags[i]);
+        if (!p) continue;
+        p += strlen(flags[i]);
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '"') {
+            size_t j = 0; p++;
+            while (*p && *p != '"' && j + 1 < cap) out[j++] = *p++;
+            out[j] = '\0';
+        } else {
+            size_t j = 0;
+            while (*p && !isspace((unsigned char)*p) && j + 1 < cap) out[j++] = *p++;
+            out[j] = '\0';
+        }
+        return;
+    }
+}
+
+static void lx_dirname(const char *path, char *out, size_t cap)
+{
+    const char *sl = strrchr(path, '/');
+    if (!sl || sl == path) { snprintf(out, cap, "/"); return; }
+    {
+        size_t n = (size_t)(sl - path);
+        if (n >= cap) n = cap - 1;
+        memcpy(out, path, n);
+        out[n] = '\0';
+    }
+}
+
+#ifdef __linux__
+static void lx_landlock_add_ro(int rs_fd, const char *path)
+{
+    int fd;
+    struct landlock_path_beneath_attr attr;
+    if (!path || !*path) return;
+    fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) return;
+    memset(&attr, 0, sizeof attr);
+    attr.allowed_access = LANDLOCK_ACCESS_FS_EXECUTE |
+                          LANDLOCK_ACCESS_FS_READ_FILE |
+                          LANDLOCK_ACCESS_FS_READ_DIR;
+    attr.parent_fd = fd;
+    syscall(SYS_landlock_add_rule, rs_fd, LANDLOCK_RULE_PATH_BENEATH, &attr, 0);
+    close(fd);
+}
+
+static void lx_apply_landlock(const char *exe_dir, const char *model_path)
+{
+    struct landlock_ruleset_attr attr;
+    int rs_fd;
+    memset(&attr, 0, sizeof attr);
+    attr.handled_access_fs =
+        LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
+        LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
+        LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE |
+        LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_DIR |
+        LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK |
+        LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+        LANDLOCK_ACCESS_FS_MAKE_SYM;
+    rs_fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof attr, 0);
+    if (rs_fd < 0) return;
+    lx_landlock_add_ro(rs_fd, "/usr");
+    lx_landlock_add_ro(rs_fd, "/lib");
+    lx_landlock_add_ro(rs_fd, "/lib64");
+    lx_landlock_add_ro(rs_fd, "/bin");
+    lx_landlock_add_ro(rs_fd, "/etc");
+    lx_landlock_add_ro(rs_fd, "/dev");
+    lx_landlock_add_ro(rs_fd, "/proc");
+    lx_landlock_add_ro(rs_fd, "/tmp");
+    lx_landlock_add_ro(rs_fd, exe_dir);
+    if (model_path && *model_path) lx_landlock_add_ro(rs_fd, model_path);
+    syscall(SYS_landlock_restrict_self, rs_fd, 0);
+    close(rs_fd);
+}
+#endif
+
+static int lx_split_args(char *buf, char **argv, int max_args)
+{
+    int n = 0;
+    char *p = buf;
+    while (*p && n + 1 < max_args) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        if (*p == '"') {
+            p++;
+            argv[n++] = p;
+            while (*p && *p != '"') p++;
+            if (*p == '"') *p++ = '\0';
+        } else {
+            argv[n++] = p;
+            while (*p && !isspace((unsigned char)*p)) p++;
+            if (*p) *p++ = '\0';
+        }
+    }
+    argv[n] = NULL;
+    return n;
+}
+
+static int lx_launch(llm_lx_t *inst)
+{
+    char model_path[512], exe_dir[512], argbuf[2400];
+    char *uargv[128], *bargv[192];
+    int un = 0, bn = 0, i, use_bwrap;
+    pid_t pid;
+
+    snprintf(inst->eff_args, sizeof inst->eff_args, "%s", inst->args);
+    if (inst->ngl_auto && inst->vram_budget > 0) {
+        gm_gguf_plan_t plan;
+        if (gguf_plan_from_args(inst->args, inst->vram_budget, &plan) == 0 &&
+            !strstr(inst->args, "-ngl ") && !strstr(inst->args, "--n-gpu-layers")) {
+            snprintf(inst->eff_args, sizeof inst->eff_args, "%s -ngl %u",
+                     inst->args, plan.ngl);
+        }
+    }
+    if (inst->append_args[0])
+        snprintf(argbuf, sizeof argbuf, "%s %s", inst->eff_args, inst->append_args);
+    else
+        snprintf(argbuf, sizeof argbuf, "%s", inst->eff_args);
+
+    lx_extract_model(inst->eff_args, model_path, sizeof model_path);
+    lx_dirname(inst->exe, exe_dir, sizeof exe_dir);
+    un = lx_split_args(argbuf, uargv, 120);
+    use_bwrap = (!inst->use_landlock && access("/usr/bin/bwrap", X_OK) == 0);
+
+    pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        char cu_env[64], vk_env[64], path_env[256];
+        char *envp[16];
+        int en = 0;
+        prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        if (inst->max_ram > 0) {
+            struct rlimit rl = { (rlim_t)inst->max_ram, (rlim_t)inst->max_ram };
+            setrlimit(RLIMIT_AS, &rl);
+        }
+        snprintf(path_env, sizeof path_env, "PATH=/usr/local/bin:/usr/bin:/bin");
+        snprintf(cu_env, sizeof cu_env, "CUDA_VISIBLE_DEVICES=%d", inst->gpu);
+        snprintf(vk_env, sizeof vk_env, "GGML_VK_VISIBLE_DEVICES=%d", inst->gpu);
+        envp[en++] = path_env;
+        envp[en++] = cu_env;
+        envp[en++] = vk_env;
+        envp[en] = NULL;
+
+        if (use_bwrap) {
+            bargv[bn++] = "/usr/bin/bwrap";
+            bargv[bn++] = "--unshare-pid";
+            bargv[bn++] = "--unshare-ipc";
+            bargv[bn++] = "--unshare-uts";
+            bargv[bn++] = "--die-with-parent";
+            bargv[bn++] = "--new-session";
+            bargv[bn++] = "--proc"; bargv[bn++] = "/proc";
+            bargv[bn++] = "--dev";  bargv[bn++] = "/dev";
+            bargv[bn++] = "--tmpfs"; bargv[bn++] = "/tmp";
+            bargv[bn++] = "--ro-bind"; bargv[bn++] = "/usr"; bargv[bn++] = "/usr";
+            bargv[bn++] = "--ro-bind"; bargv[bn++] = "/lib"; bargv[bn++] = "/lib";
+            bargv[bn++] = "--ro-bind-try"; bargv[bn++] = "/lib64"; bargv[bn++] = "/lib64";
+            bargv[bn++] = "--ro-bind"; bargv[bn++] = "/etc"; bargv[bn++] = "/etc";
+            bargv[bn++] = "--ro-bind-try"; bargv[bn++] = "/bin"; bargv[bn++] = "/bin";
+            bargv[bn++] = "--dev-bind-try"; bargv[bn++] = "/dev/nvidia0"; bargv[bn++] = "/dev/nvidia0";
+            bargv[bn++] = "--dev-bind-try"; bargv[bn++] = "/dev/nvidiactl"; bargv[bn++] = "/dev/nvidiactl";
+            bargv[bn++] = "--dev-bind-try"; bargv[bn++] = "/dev/nvidia-uvm"; bargv[bn++] = "/dev/nvidia-uvm";
+            bargv[bn++] = "--dev-bind-try"; bargv[bn++] = "/dev/dri"; bargv[bn++] = "/dev/dri";
+            bargv[bn++] = "--ro-bind"; bargv[bn++] = exe_dir; bargv[bn++] = exe_dir;
+            if (model_path[0]) {
+                bargv[bn++] = "--ro-bind"; bargv[bn++] = model_path; bargv[bn++] = model_path;
+            }
+            bargv[bn++] = "--";
+            bargv[bn++] = inst->exe;
+            for (i = 0; i < un && bn + 1 < 192; i++) bargv[bn++] = uargv[i];
+            bargv[bn] = NULL;
+            execve("/usr/bin/bwrap", bargv, envp);
+            _exit(127);
+        }
+#ifdef __linux__
+        lx_apply_landlock(exe_dir, model_path);
+#endif
+        bargv[bn++] = inst->exe;
+        for (i = 0; i < un && bn + 1 < 192; i++) bargv[bn++] = uargv[i];
+        bargv[bn] = NULL;
+        execve(inst->exe, bargv, envp);
+        _exit(127);
+    }
+
+    inst->pid = pid;
+    hlog("llm_sup[%s]: started pid=%d gpu=%d sandbox=%s max_ram=%lluMB\n",
+         inst->name, (int)pid, inst->gpu, use_bwrap ? "bwrap" : "landlock",
+         (unsigned long long)(inst->max_ram / (1024ULL * 1024ULL)));
+    return 0;
+}
+
+static void *lx_wd_thr(void *arg)
+{
+    llm_lx_t *inst = (llm_lx_t *)arg;
+    unsigned trips = 0;
+    while (!g_lx_stop) {
+        int st = 0;
+        if (inst->pid > 0 && waitpid(inst->pid, &st, WNOHANG) == inst->pid) {
+            inst->pid = 0;
+            if (g_lx_stop) break;
+            if (++trips >= 3u) {
+                hlog("llm_sup[%s]: 3 consecutive crashes, stopping\n", inst->name);
+                break;
+            }
+            sleep(2);
+            lx_launch(inst);
+        }
+        usleep(500000);
+    }
+    return NULL;
+}
+
+int llm_sup_init(int argc, char **argv)
+{
+    const char *cfg = "nvfwd.toml";
+    FILE *fp;
+    char line[1024];
+    int in_llm = 0, i;
+    llm_lx_t *cur = NULL;
+    g_lx_n = 0;
+    g_lx_stop = 0;
+    for (i = 1; i + 1 < argc; i++) {
+        if (strcmp(argv[i], "--config") == 0) cfg = argv[++i];
+    }
+    fp = fopen(cfg, "r");
+    if (!fp) return 0;
+    while (fgets(line, sizeof line, fp)) {
+        char *p = line, *eq, *k, *v, *ve;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\n' || *p == '\r' || !*p) continue;
+        if (strncmp(p, "[[llm]]", 7) == 0 || strncmp(p, "[llm]", 5) == 0) {
+            if (g_lx_n < GM_MAX_LLMS) {
+                cur = &g_lx[g_lx_n++];
+                memset(cur, 0, sizeof *cur);
+                snprintf(cur->name, sizeof cur->name, "llm-%u", g_lx_n);
+                cur->active = 1;
+                in_llm = 1;
+            } else in_llm = 0;
+            continue;
+        }
+        if (*p == '[') { in_llm = 0; cur = NULL; continue; }
+        if (!in_llm || !cur) continue;
+        eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        k = p; ve = eq;
+        while (ve > k && (ve[-1] == ' ' || ve[-1] == '\t')) *--ve = '\0';
+        v = eq + 1;
+        while (*v == ' ' || *v == '\t') v++;
+        ve = v + strlen(v);
+        while (ve > v && (ve[-1] == '\n' || ve[-1] == '\r' || ve[-1] == ' ' || ve[-1] == '\t')) *--ve = '\0';
+        if (ve - v >= 2 && v[0] == '"' && ve[-1] == '"') { v++; ve[-1] = '\0'; }
+        if (strcmp(k, "name") == 0) snprintf(cur->name, sizeof cur->name, "%s", v);
+        else if (strcmp(k, "exe") == 0) snprintf(cur->exe, sizeof cur->exe, "%s", v);
+        else if (strcmp(k, "args") == 0) snprintf(cur->args, sizeof cur->args, "%s", v);
+        else if (strcmp(k, "append_args") == 0) snprintf(cur->append_args, sizeof cur->append_args, "%s", v);
+        else if (strcmp(k, "gpu") == 0) cur->gpu = atoi(v);
+        else if (strcmp(k, "vram_budget") == 0) cur->vram_budget = lx_parse_size(v);
+        else if (strcmp(k, "max_ram") == 0) cur->max_ram = lx_parse_size(v);
+        else if (strcmp(k, "max_temp") == 0) cur->max_temp = (unsigned)atoi(v);
+        else if (strcmp(k, "ngl") == 0) cur->ngl_auto = (strcmp(v, "auto") == 0);
+        else if (strcmp(k, "sandbox_level") == 0) cur->use_landlock = (strcmp(v, "landlock") == 0);
+    }
+    fclose(fp);
+    for (unsigned j = 0; j < g_lx_n; j++) {
+        if (!g_lx[j].exe[0]) continue;
+        if (lx_launch(&g_lx[j]) == 0 &&
+            pthread_create(&g_lx[j].wd_thr, NULL, lx_wd_thr, &g_lx[j]) == 0)
+            g_lx[j].wd_started = 1;
+    }
+    return 0;
+}
+
+void llm_sup_fini(void)
+{
+    unsigned j;
+    g_lx_stop = 1;
+    for (j = 0; j < g_lx_n; j++) {
+        if (g_lx[j].pid > 0) {
+            kill(g_lx[j].pid, SIGTERM);
+            usleep(100000);
+            kill(g_lx[j].pid, SIGKILL);
+        }
+        if (g_lx[j].wd_started) {
+            pthread_join(g_lx[j].wd_thr, NULL);
+            g_lx[j].wd_started = 0;
+        }
+    }
+}
 #else
 #include "gguf_plan.h"
 #include "gpu_enum.h"
@@ -21,6 +380,10 @@ void llm_sup_fini(void) {}
 #ifndef PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
 #define PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY 0x00020007u
 #endif
+#ifndef PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES
+#define PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES 0x00020009u
+#endif
+#include <aclapi.h>
 #ifndef PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE
 #define PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE 0x01ULL
 #endif
@@ -84,6 +447,7 @@ typedef struct {
     DWORD prio_class;
     int allow_oversubscribe;
     int low_integrity;
+    int appcontainer;
     char env_pass[256];
 
     HANDLE job;
@@ -201,6 +565,71 @@ static HANDLE make_sandbox_token(int low_integrity)
         }
     }
     return rtok;
+}
+
+static PSID make_appcontainer_sid(const char *inst_name)
+{
+    typedef HRESULT (WINAPI *pfn_derive_ac_t)(PCWSTR, PSID *);
+    HMODULE uenv = LoadLibraryA("userenv.dll");
+    pfn_derive_ac_t p_derive;
+    wchar_t wname[128];
+    PSID sid = NULL;
+    if (!uenv) return NULL;
+    p_derive = (pfn_derive_ac_t)(void *)GetProcAddress(uenv, "DeriveAppContainerSidFromAppContainerName");
+    if (!p_derive) return NULL;
+    swprintf(wname, 128, L"nvFwd.LLM.%hs", inst_name && *inst_name ? inst_name : "default");
+    if (FAILED(p_derive(wname, &sid))) return NULL;
+    return sid;
+}
+
+static HANDLE make_appcontainer_token(PSECURITY_CAPABILITIES sc)
+{
+    typedef BOOL (WINAPI *pfn_create_ac_tok_t)(HANDLE, PSECURITY_CAPABILITIES, PHANDLE);
+    HMODULE kb = GetModuleHandleA("kernelbase.dll");
+    pfn_create_ac_tok_t p_create_tok;
+    HANDLE ac_tok = NULL;
+    LUID luid;
+    TOKEN_PRIVILEGES tp;
+    if (!kb) kb = LoadLibraryA("kernelbase.dll");
+    if (!kb) return NULL;
+    p_create_tok = (pfn_create_ac_tok_t)(void *)GetProcAddress(kb, "CreateAppContainerToken");
+    if (!p_create_tok) return NULL;
+    if (!p_create_tok(NULL, sc, &ac_tok)) {
+        hlog("llm_sup: CreateAppContainerToken failed err=%lu\n",
+             (unsigned long)GetLastError());
+        return NULL;
+    }
+    if (LookupPrivilegeValueA(NULL, SE_CHANGE_NOTIFY_NAME, &luid)) {
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(ac_tok, FALSE, &tp, 0, NULL, NULL);
+    }
+    return ac_tok;
+}
+
+static void grant_ac_read_acl(const char *path, PSID sid)
+{
+    PACL old_dacl = NULL, new_dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    EXPLICIT_ACCESSA ea;
+    if (!path || !*path || !sid) return;
+    if (GetNamedSecurityInfoA(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              NULL, NULL, &old_dacl, NULL, &sd) != ERROR_SUCCESS)
+        return;
+    memset(&ea, 0, sizeof ea);
+    ea.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    ea.grfAccessMode = GRANT_ACCESS;
+    ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+    ea.Trustee.ptstrName = (LPSTR)sid;
+    if (SetEntriesInAclA(1, &ea, old_dacl, &new_dacl) == ERROR_SUCCESS) {
+        SetNamedSecurityInfoA((LPSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              NULL, NULL, new_dacl, NULL);
+        LocalFree(new_dacl);
+    }
+    if (sd) LocalFree(sd);
 }
 
 static HANDLE make_job(uint64_t max_ram, unsigned max_procs, unsigned cpu_pct)
@@ -399,11 +828,66 @@ static int spawn_inst(llm_inst_t *inst)
     }
     if (n <= 0 || (size_t)n >= sizeof cmd) return -1;
 
-    tok = make_sandbox_token(inst->low_integrity);
+    PSID ac_sid = NULL, net_cap_sid = NULL;
+    SID_AND_ATTRIBUTES net_cap;
+    SECURITY_CAPABILITIES sc;
+    DWORD attr_cnt;
+    int used_ac = 0;
+
+    if (inst->appcontainer) {
+        ac_sid = make_appcontainer_sid(inst->name);
+        if (ac_sid) {
+            SID_IDENTIFIER_AUTHORITY app_auth = {{0, 0, 0, 0, 0, 15}};
+            char exe_dir[512];
+            const char *sl = strrchr(inst->exe, '\\');
+            if (sl && (size_t)(sl - inst->exe) < sizeof exe_dir) {
+                memcpy(exe_dir, inst->exe, (size_t)(sl - inst->exe));
+                exe_dir[sl - inst->exe] = '\0';
+                grant_ac_read_acl(exe_dir, ac_sid);
+            }
+            {
+                const char *mp = strstr(inst->eff_args, "-m ");
+                if (!mp) mp = strstr(inst->eff_args, "--model ");
+                if (mp) {
+                    char mpath[512];
+                    size_t ml = 0;
+                    mp = strchr(mp, ' ');
+                    while (mp && *mp == ' ') mp++;
+                    if (mp && *mp == '"') {
+                        mp++;
+                        while (*mp && *mp != '"' && ml + 1 < sizeof mpath) mpath[ml++] = *mp++;
+                    } else if (mp) {
+                        while (*mp && *mp != ' ' && *mp != '\t' && ml + 1 < sizeof mpath) mpath[ml++] = *mp++;
+                    }
+                    mpath[ml] = '\0';
+                    if (ml > 0) grant_ac_read_acl(mpath, ac_sid);
+                }
+            }
+            AllocateAndInitializeSid(&app_auth, 2, 3, 3, 0, 0, 0, 0, 0, 0, &net_cap_sid);
+            memset(&net_cap, 0, sizeof net_cap);
+            net_cap.Sid = net_cap_sid;
+            net_cap.Attributes = SE_GROUP_ENABLED;
+            memset(&sc, 0, sizeof sc);
+            sc.AppContainerSid = ac_sid;
+            sc.Capabilities = net_cap_sid ? &net_cap : NULL;
+            sc.CapabilityCount = net_cap_sid ? 1u : 0u;
+            tok = make_appcontainer_token(&sc);
+            if (tok) used_ac = 1;
+        }
+        if (!used_ac) {
+            hlog("llm_sup[%s]: AppContainer unavailable, falling back to Low Integrity\n",
+                 inst->name);
+        }
+    }
     if (!tok) {
-        hlog("llm_sup[%s]: make_sandbox_token failed err=%lu\n",
-             inst->name, (unsigned long)GetLastError());
-        return -1;
+        tok = make_sandbox_token(inst->low_integrity);
+        if (!tok) {
+            hlog("llm_sup[%s]: make_sandbox_token failed err=%lu\n",
+                 inst->name, (unsigned long)GetLastError());
+            if (net_cap_sid) FreeSid(net_cap_sid);
+            if (ac_sid) FreeSid(ac_sid);
+            return -1;
+        }
     }
     env_blk = build_child_env(inst);
     h_out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -435,10 +919,11 @@ static int spawn_inst(llm_inst_t *inst)
     si.StartupInfo.hStdOutput = h_out;
     si.StartupInfo.hStdError = h_err;
 
-    InitializeProcThreadAttributeList(NULL, inh_cnt ? 2u : 1u, 0, &attr_sz);
+    attr_cnt = 1u + (inh_cnt ? 1u : 0u);
+    InitializeProcThreadAttributeList(NULL, attr_cnt, 0, &attr_sz);
     if (attr_sz > 0) {
         attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_sz);
-        if (attrs && InitializeProcThreadAttributeList(attrs, inh_cnt ? 2u : 1u, 0, &attr_sz)) {
+        if (attrs && InitializeProcThreadAttributeList(attrs, attr_cnt, 0, &attr_sz)) {
             if (inh_cnt > 0) {
                 UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                                           inh_handles, inh_cnt * sizeof(HANDLE), NULL, NULL);
@@ -456,19 +941,35 @@ static int spawn_inst(llm_inst_t *inst)
     cflags = CREATE_SUSPENDED | CREATE_BREAKAWAY_FROM_JOB | inst->prio_class;
     if (attrs) cflags |= EXTENDED_STARTUPINFO_PRESENT;
 
-    if (!CreateProcessAsUserA(tok, inst->exe, cmd, NULL, NULL,
-                              inh_cnt > 0 ? TRUE : FALSE, cflags,
-                              env_blk, NULL, &si.StartupInfo, &pi)) {
-        hlog("llm_sup[%s]: CreateProcessAsUserA failed err=%lu\n",
-             inst->name, (unsigned long)GetLastError());
-        if (attrs) { DeleteProcThreadAttributeList(attrs); free(attrs); }
-        free(env_blk);
-        CloseHandle(tok);
-        return -1;
+    {
+        char ac_cwd[512] = "";
+        if (used_ac) {
+            const char *sl = strrchr(inst->exe, '\\');
+            if (sl && (size_t)(sl - inst->exe) < sizeof ac_cwd) {
+                memcpy(ac_cwd, inst->exe, (size_t)(sl - inst->exe));
+                ac_cwd[sl - inst->exe] = '\0';
+            }
+        }
+        if (!CreateProcessAsUserA(tok, inst->exe, cmd, NULL, NULL,
+                                  inh_cnt > 0 ? TRUE : FALSE, cflags,
+                                  env_blk, ac_cwd[0] ? ac_cwd : NULL,
+                                  &si.StartupInfo, &pi)) {
+            hlog("llm_sup[%s]: CreateProcessAsUserA(%s) failed err=%lu\n",
+                 inst->name, used_ac ? "AppContainer" : "sandbox",
+                 (unsigned long)GetLastError());
+            if (attrs) { DeleteProcThreadAttributeList(attrs); free(attrs); }
+            free(env_blk);
+            if (tok) CloseHandle(tok);
+            if (net_cap_sid) FreeSid(net_cap_sid);
+            if (ac_sid) FreeSid(ac_sid);
+            return -1;
+        }
     }
     if (attrs) { DeleteProcThreadAttributeList(attrs); free(attrs); }
     free(env_blk);
-    CloseHandle(tok);
+    if (tok) CloseHandle(tok);
+    if (net_cap_sid) FreeSid(net_cap_sid);
+    if (ac_sid) FreeSid(ac_sid);
 
     if (!AssignProcessToJobObject(inst->job, pi.hProcess)) {
         hlog("llm_sup[%s]: AssignProcessToJobObject failed err=%lu\n",
@@ -484,7 +985,7 @@ static int spawn_inst(llm_inst_t *inst)
     inst->pid = pi.dwProcessId;
     hlog("llm_sup[%s]: started pid=%lu gpu=%d sandbox=%s max_procs=%u max_ram=%lluMB cpu_pct=%u%% max_temp=%uC\n",
          inst->name, (unsigned long)pi.dwProcessId, inst->gpu,
-         inst->low_integrity ? "low" : "restricted",
+         used_ac ? "appcontainer" : (inst->low_integrity ? "low" : "restricted"),
          inst->max_procs,
          (unsigned long long)(inst->max_ram / (1024ULL * 1024ULL)),
          inst->cpu_pct ? inst->cpu_pct : 100u, inst->max_temp);
@@ -660,7 +1161,10 @@ static void load_llm_toml(const char *path)
             else if (strcmp(k, "cpu_pct") == 0) inst->cpu_pct = (unsigned)atoi(v);
             else if (strcmp(k, "priority") == 0) inst->prio_class = parse_prio(v);
             else if (strcmp(k, "allow_oversubscribe") == 0) inst->allow_oversubscribe = parse_bool(v);
-            else if (strcmp(k, "sandbox_level") == 0) inst->low_integrity = (_stricmp(v, "restricted") != 0);
+            else if (strcmp(k, "sandbox_level") == 0) {
+                inst->appcontainer = (_stricmp(v, "appcontainer") == 0);
+                inst->low_integrity = (_stricmp(v, "restricted") != 0);
+            }
             else if (strcmp(k, "env_pass") == 0) snprintf(inst->env_pass, sizeof inst->env_pass, "%s", v);
             else if (strcmp(k, "max_ram") == 0) {
                 uint64_t r = parse_size(v);

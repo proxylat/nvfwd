@@ -58,8 +58,8 @@ static __thread gm_client_t *tl_cl = NULL;
 static __thread uint32_t tl_req_len = 0;
 static __thread int32_t tl_last_st = 0;
 static __thread int tl_no_reply = 0;
-static int av_reg = 0;
 #ifdef _WIN32
+static int av_reg = 0;
 static LONG CALLBACK av_handler(EXCEPTION_POINTERS *ep) {
     DWORD c = ep->ExceptionRecord->ExceptionCode;
     if (av_armed && (c == EXCEPTION_ACCESS_VIOLATION || c == EXCEPTION_PRIV_INSTRUCTION || c == EXCEPTION_ILLEGAL_INSTRUCTION)) {
@@ -1091,8 +1091,8 @@ static int32_t gm_pop_async_err(gm_client_t *cl, int32_t st)
 static __thread int tl_vsock = 0;
 #ifdef _WIN32
 static WSPPROC_TABLE g_wsp;
-#endif
 static int g_wsp_on = 0;
+#endif
 
 static int reply(SOCKET s, uint32_t op, const void *rb, uint32_t rblen,
                  const void *xd, uint32_t xdlen)
@@ -7501,7 +7501,15 @@ static void gm_load_allow_ip(int argc, char **argv) {
 
 static void gm_self_harden(int argc, char **argv) {
 #ifndef _WIN32
-    (void)argc; (void)argv;
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--no-sandbox") == 0) return;
+    }
+    if (getenv("NSYS_PROFILING_SESSION_ID") || getenv("NV_COMPUTE_SANITIZER_PID") ||
+        getenv("NCU_PROFILE"))
+        return;
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     return;
 #else
     typedef BOOL (WINAPI *pfn_set_mit_t)(PROCESS_MITIGATION_POLICY, PVOID, SIZE_T);
@@ -7579,7 +7587,11 @@ static void gm_accept_loop(SOCKET ls, uint32_t part_id, int is_tcp) {
         }
         if (is_tcp && g_allow_ip[0]) {
             struct sockaddr_in sa;
+#ifdef _WIN32
             int sl = (int)sizeof sa;
+#else
+            socklen_t sl = (socklen_t)sizeof sa;
+#endif
             if (getpeername(c, (struct sockaddr *)&sa, &sl) == 0 && sa.sin_family == AF_INET) {
                 char peer[32];
                 unsigned char *b = (unsigned char *)&sa.sin_addr.s_addr;

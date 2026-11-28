@@ -217,7 +217,7 @@ Equivalent to repeatable CLI `--part <port>:<vram_pct>:<weight>[:<gpu>]`.
 | `max_procs` | `uint` (`1`) | Job Object active process limit (`1` also enables `CHILD_PROCESS_CREATION_RESTRICTED`). Set `4+` if the server spawns worker subprocesses. |
 | `max_temp` | `uint` (`0`) | Per-instance NVML thermal shutdown threshold in Celsius (`0` = disabled). |
 | `allow_oversubscribe` | `bool` (`false`) | Bypass the 512 MiB host VRAM reserve admission check before launch. |
-| `sandbox_level` | `string` (`"low"`) | Windows token integrity: `"low"` (`S-1-16-4096` + Administrators SID disabled) or `"restricted"` (adds restricted SIDs). |
+| `sandbox_level` | `string` (`"low"` / `"bwrap"`) | Windows: `"low"` (`S-1-16-4096`), `"restricted"`, or `"appcontainer"` (profileless `CreateAppContainerToken` + JobObject + Mitigations for full read/write filesystem hiding — zero dependency on `MpsSvc` or `ProfSvc`, uses stock NVIDIA WDDM `S-1-15-2-1` GPU access). Linux: `"bwrap"` (bubblewrap PID/IPC/UTS/mount namespace jail, default) or `"landlock"` (kernel Landlock LSM + `prctl` + `rlimit`). |
 | `env_pass` | `string` (`""`) | Comma-separated allowlist of extra host environment variables to pass into the child's minimal environment. |
 
 ## Building
@@ -238,7 +238,6 @@ bash tools/build_host_linux.sh
 
 ## Limitations
 
-- **Windows-only `[[llm]]` & DXGI:** `[[llm]]` OS sandboxing (Low-Integrity token + Job Objects) and DXGI multi-vendor GPU enumeration target Windows 10/11 hosts. Core CUDA/cuBLAS/Vulkan/NVML forwarding (`hostd`) builds on both Windows (`build_host.sh`) and Linux (`build_host_linux.sh`), and guest shims run on both Linux and Windows.
 - **Compute-focused forwarding:** Covers CUDA Driver API, cuBLAS/cuBLASLt, cuDNN v9 (Conv2D/BatchNorm), Vulkan Compute, and NVML. DirectX 12 / DXGI / OpenGL display rendering and TensorRT `.engine` execution are not forwarded to guests.
 - **No host-side path expansion in `[[llm]]`:** Use explicit paths or paths relative to `hostd.exe` in `exe` and `args`; shell metacharacters (`"`, `&`, `|`, `;`, `<`, `>`) are rejected in `append_args`.
 

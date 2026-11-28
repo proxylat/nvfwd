@@ -822,8 +822,11 @@ int vk_host_dispatch(gm_client_t *cl, uint32_t op, const uint8_t *body,
                 memset(r.raw + 20, 0, 256);
                 snprintf((char *)(r.raw + 20), 256, "%s", fname);
             }
-            if (g_cfg.mask_ids || g_cfg.mask_info)
-                memset(r.raw + 276, 0, 16);
+            if (g_cfg.mask_ids || g_cfg.mask_info) {
+                memset(r.raw + 4, 0, 4);   /* driverVersion */
+                memset(r.raw + 12, 0, 4);  /* deviceID */
+                memset(r.raw + 276, 0, 16); /* pipelineCacheUUID */
+            }
         }
         r.status = GM_OK;
         return vk_set_resp(rbuf, rcap, rlen, &r, sizeof r);

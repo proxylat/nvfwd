@@ -1,6 +1,7 @@
 #define COBJMACROS
 #include "gpu_enum.h"
 #ifndef _WIN32
+#include "mon.h"
 #include <string.h>
 static gm_gpu_info_t g_egpus[GM_ENUM_MAX_DEVS];
 static unsigned g_egpu_n = 0;
@@ -8,6 +9,7 @@ void gpu_enum_init(void) { g_egpu_n = 0; }
 unsigned gpu_enum_count(void) { return g_egpu_n; }
 const gm_gpu_info_t *gpu_enum_get(int idx) { return (idx >= 0 && (unsigned)idx < g_egpu_n) ? &g_egpus[idx] : NULL; }
 void gpu_enum_bind_cuda(int cuda_idx, const uint8_t luid[8], const char *name) {
+    gm_mon_snap_t ms;
     if (g_egpu_n >= GM_ENUM_MAX_DEVS) return;
     gm_gpu_info_t *g = &g_egpus[g_egpu_n++];
     memset(g, 0, sizeof *g);
@@ -16,12 +18,21 @@ void gpu_enum_bind_cuda(int cuda_idx, const uint8_t luid[8], const char *name) {
     g->vk_idx = -1;
     if (luid) memcpy(&g->luid, luid, 8);
     if (name) { strncpy(g->name, name, sizeof(g->name) - 1); }
+    mon_get_snap_dev(cuda_idx, &ms);
+    if (ms.avail && ms.valid && ms.vram_total > 0) g->vram_total = ms.vram_total;
 }
 void gpu_enum_bind_vk(int vk_idx, const uint8_t luid[8], uint32_t vendor_id, const char *name) {
     (void)vk_idx; (void)luid; (void)vendor_id; (void)name;
 }
 int gpu_enum_query_vram(int idx, uint64_t *used, uint64_t *total) {
-    (void)idx; if (used) *used = 0; if (total) *total = 0; return -1;
+    gm_mon_snap_t ms;
+    const gm_gpu_info_t *g = gpu_enum_get(idx);
+    if (!g || g->cuda_idx < 0) { if (used) *used = 0; if (total) *total = 0; return -1; }
+    mon_get_snap_dev(g->cuda_idx, &ms);
+    if (!ms.avail || !ms.valid) { if (used) *used = 0; if (total) *total = g->vram_total; return -1; }
+    if (used) *used = ms.vram_used;
+    if (total) *total = ms.vram_total;
+    return 0;
 }
 const char *gpu_enum_vendor_str(uint32_t vid) {
     return vid == 0x10DEu ? "NVIDIA" : (vid == 0x1002u ? "AMD" : (vid == 0x8086u ? "Intel" : "GPU"));

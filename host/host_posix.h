@@ -4,7 +4,9 @@
 #include "../shim/linux_compat.h"
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <wchar.h>
@@ -186,8 +188,11 @@ static inline HMODULE gm_dlopen_map(const char *n)
 }
 
 #define LoadLibraryA(n) gm_dlopen_map(n)
-#define FreeLibrary(h) ((h) ? (dlclose(h) == 0) : FALSE)
-#define OpenProcess(a, b, c) ((void)(a), (void)(b), (void)(c), (HANDLE)NULL)
+static inline BOOL FreeLibrary(HMODULE h) { return h ? (dlclose(h) == 0) : FALSE; }
+static inline HANDLE OpenProcess(DWORD a, BOOL b, DWORD c)
+{
+    (void)a; (void)b; (void)c; return NULL;
+}
 #define _stricmp strcasecmp
 #define _strnicmp strncasecmp
 #define __int64 int64_t
@@ -195,8 +200,11 @@ static inline HMODULE gm_dlopen_map(const char *n)
 #define _ftelli64 ftello
 #define FILE_ATTRIBUTE_DIRECTORY 0x10u
 #define MOVEFILE_REPLACE_EXISTING 0x1u
-#define DeleteFileA(p) (unlink(p) == 0)
-#define MoveFileExA(a, b, f) ((void)(f), rename((a), (b)) == 0)
+static inline BOOL DeleteFileA(const char *p) { return unlink(p) == 0; }
+static inline BOOL MoveFileExA(const char *a, const char *b, DWORD f)
+{
+    (void)f; return rename(a, b) == 0;
+}
 
 typedef pthread_cond_t CONDITION_VARIABLE;
 static inline void InitializeConditionVariable(CONDITION_VARIABLE *cv)

@@ -26,7 +26,9 @@ typedef void *FARPROC;
 #define LoadLibraryA(p) dlopen((p), RTLD_NOW | RTLD_LOCAL)
 #endif
 #define GetProcAddress(h, n) dlsym((h), (n))
+#ifndef GM_HOST_POSIX_H
 #define FreeLibrary(h) dlclose(h)
+#endif
 #define GetModuleHandleA(n) dlopen((n), RTLD_LAZY | RTLD_NOLOAD)
 #define GM_NVCUDA_NAME "libcuda.so.1"
 #define GM_NVCUDA_PATH "libcuda.so.1"
