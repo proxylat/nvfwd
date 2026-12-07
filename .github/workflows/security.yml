@@ -1,0 +1,54 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  osv-scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for lockfiles
+        id: lockfiles
+        run: |
+          if [ -n "$(find . -maxdepth 3 \( -name 'package-lock.json' -o -name 'Gemfile.lock' -o -name 'Cargo.lock' -o -name 'opam.locked' -o -name 'uv.lock' -o -name 'poetry.lock' -o -name 'go.sum' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' \) -not -path './.git/*' -not -path './node_modules/*' -not -path './vendor/*' -not -path './_build/*')" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v5
+        if: steps.lockfiles.outputs.found == 'true'
+        with:
+          go-version: stable
+      - name: Run osv-scanner
+        if: steps.lockfiles.outputs.found == 'true'
+        run: |
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest
+          "$(go env GOPATH)/bin/osv-scanner" scan -r .
+
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run semgrep
+        run: |
+          pipx install semgrep
+          semgrep --config auto .

@@ -1,0 +1,25 @@
+name: ClusterFuzzLite
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    if: hashFiles('.clusterfuzzlite/Dockerfile') != ''
+    steps:
+      - uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+        with:
+          language: c++
+          sanitizer: address
+      - uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+        with:
+          language: c++
+          fuzz-seconds: 120
+          mode: code-change
+          sanitizer: address
