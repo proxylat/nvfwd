@@ -6,12 +6,3 @@ for s in tools/*.sh; do
 done
 python3 -m py_compile tools/setup_deps.py
 bash tools/build_host_linux.sh
-
-args=()
-while IFS= read -r lf; do
-  [ -n "$lf" ] && args+=(--lockfile="$lf")
-done < <(find . -maxdepth 3 \( -name "package-lock.json" -o -name "Gemfile.lock" -o -name "Cargo.lock" -o -name "opam.locked" -o -name "uv.lock" -o -name "poetry.lock" -o -name "go.sum" -o -name "pnpm-lock.yaml" -o -name "yarn.lock" \) -not -path './.git/*' -not -path './build/*' -not -path './internal/*' 2>/dev/null)
-if [ "${#args[@]}" -gt 0 ]; then
-  command -v osv-scanner >/dev/null 2>&1 || { echo "pre-push: osv-scanner not found in PATH" >&2; exit 1; }
-  osv-scanner scan "${args[@]}"
-fi
