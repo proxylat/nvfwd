@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+for s in tools/*.sh; do
+  bash -n "$s"
+done
+python3 -m py_compile tools/setup_deps.py
+bash tools/build_host_linux.sh

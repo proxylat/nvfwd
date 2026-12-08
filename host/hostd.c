@@ -3522,7 +3522,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                 static uint64_t c_in1[8], c_in2[8];
                 static uint8_t c_out1[64], c_out2[64], c_peek[64];
                 static int32_t c_status = -1; static int32_t c_peek_ok = 0;
-                int oneshot = (memcmp(q.guid, g1, 16) == 0 ||
+                volatile int oneshot = (memcmp(q.guid, g1, 16) == 0 ||
                                memcmp(q.guid, g2, 16) == 0 ||
                                memcmp(q.guid, g3, 16) == 0);
                 if (oneshot && c_status >= 0 && memcmp(q.guid, c_guid, 16) == 0 &&
@@ -7296,8 +7296,10 @@ static int gm_vmci_get_af(void) {
                      gm_wcs_has_ci(buf[i].szProtocol, L"vsock") ||
                      gm_wcs_has_ci(buf[i].szProtocol, L"vmware"))) {
                     af = buf[i].iAddressFamily;
-                    free(buf);
-                    if (af > 0) return af;
+                    if (af > 0) {
+                        free(buf);
+                        return af;
+                    }
                 }
             }
             for (i = 0; i < n; i++) {
@@ -7468,11 +7470,16 @@ static SOCKET gm_tcp_listen(const char *bindip, unsigned port) {
 
 static char g_allow_ip[64] = "";
 
-static void gm_load_allow_ip(int argc, char **argv) {
-    FILE *fp = fopen("nvfwd.toml", "r");
-    char line[256];
-    int i, in_host = 0;
-    if (fp) {
+static int gm_load_allow_ip(int argc, char **argv) {
+    int i;
+    if (g_cfg.cfg_path[0]) {
+        FILE *fp = fopen(g_cfg.cfg_path, "r");
+        char line[256];
+        int in_host = 0;
+        if (!fp) {
+            fprintf(stderr, "config: cannot open %s\n", g_cfg.cfg_path);
+            return -1;
+        }
         while (fgets(line, sizeof line, fp)) {
             char *p = line;
             while (*p == ' ' || *p == '\t') p++;
@@ -7497,6 +7504,7 @@ static void gm_load_allow_ip(int argc, char **argv) {
         if (strcmp(argv[i], "--allow-ip") == 0)
             snprintf(g_allow_ip, sizeof g_allow_ip, "%s", argv[++i]);
     }
+    return 0;
 }
 
 static void gm_self_harden(int argc, char **argv) {
@@ -7625,6 +7633,19 @@ static void gm_accept_loop(SOCKET ls, uint32_t part_id, int is_tcp) {
             setsockopt(c, SOL_SOCKET, SO_SNDBUF, (const char *)&sockbuf,
                        sizeof sockbuf);
         }
+        if (is_tcp) {
+#ifdef _WIN32
+            DWORD rcv_ms = 30000u;
+            setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_ms,
+                       sizeof rcv_ms);
+#else
+            struct timeval rcv_tv;
+            rcv_tv.tv_sec = 30;
+            rcv_tv.tv_usec = 0;
+            setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_tv,
+                       sizeof rcv_tv);
+#endif
+        }
         if (is_tcp && g_cfg.realtime) {
             int nd = 1;
             setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd,
@@ -7686,7 +7707,8 @@ int main(int argc, char **argv)
 
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
                  SEM_NOOPENFILEERRORBOX);
-    guard_load_cfg(argc, argv);
+    if (guard_load_cfg(argc, argv) != 0)
+        return 1;
     port = gm_arg_port(argc, argv);
     bindip = gm_arg_bind(argc, argv);
     vsock_on = gm_arg_vsock(argc, argv);
@@ -7700,7 +7722,10 @@ int main(int argc, char **argv)
     mod_cache_init(argc, argv);
     mod_cache_set_ops(gm_mc_unload_mod, gm_mc_unload_lib, gm_mc_ctx_free);
     guard_init(argc, argv, opname);
-    gm_load_allow_ip(argc, argv);
+    if (gm_load_allow_ip(argc, argv) != 0) {
+        guard_fini();
+        return 1;
+    }
     gm_self_harden(argc, argv);
     if (WSAStartup(MAKEWORD(2, 2), &wd)) {
         fprintf(stderr, "WSAStartup failed\n");

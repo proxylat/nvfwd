@@ -563,7 +563,7 @@ static int gm_forward_mode(uint32_t op, const void *req, uint32_t req_bytes,
         gm_wsa_burst();
         s = net_connect(NULL);
     }
-    if (s == INVALID_SOCKET) { gm_log("op=%u connect-fail wsa=%d stg=%d swsa=%d wsa0=%d pen=%d p6=%d p6w=%d pid=%lu tid=%lu\n", op, WSAGetLastError(), net_fail_stage, net_fail_wsa, net_probe_wsa0, net_probe_enum, net_probe_v6, net_probe_v6w, GetCurrentProcessId(), GetCurrentThreadId()); if (net_fail_wsa != WSANOTINITIALISED) gm_down_note(op); LeaveCriticalSection(&gm_tx); return GM_HOST_DOWN; }
+    if (s == INVALID_SOCKET) { gm_log("op=%u connect-fail wsa=%d stg=%d swsa=%d wsa0=%d pen=%d p6=%d p6w=%d pid=%lu tid=%lu\n", op, WSAGetLastError(), net_fail_stage, net_fail_wsa, net_probe_wsa0, net_probe_enum, net_probe_v6, net_probe_v6w, (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId()); if (net_fail_wsa != WSANOTINITIALISED) gm_down_note(op); LeaveCriticalSection(&gm_tx); return GM_HOST_DOWN; }
     { unsigned long long r0 = 0; if (req && req_bytes >= 8) memcpy(&r0, req, 8); else if (req && req_bytes > 0) memcpy(&r0, req, req_bytes); gm_log("call op=%u req0=0x%llx s=%d\n", op, r0, (int)s); }
     int st = gm_tx_send(s, op, req_bytes, req, resp, resp_len, mode);
     { int tries = 0;
@@ -1011,7 +1011,7 @@ extern "C" __declspec(dllexport) int cuDevicePrimaryCtxRetain(void **pctx, int d
 extern "C" __declspec(dllexport) int cuInit(void) {
     gm_arm_veh();
     if (gm_cpu_on()) { gm_cpu_note(); gm_cpu_hooks_try(); return 0; }
-    { static int pid1 = 0; if (!pid1) { pid1 = 1; gm_log("cuinit pid=%lu tid=%lu\n", GetCurrentProcessId(), GetCurrentThreadId()); } }
+    { static int pid1 = 0; if (!pid1) { pid1 = 1; gm_log("cuinit pid=%lu tid=%lu\n", (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId()); } }
     { HMODULE mods[128]; DWORD need = 0; unsigned i;
       if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need)) {
         unsigned n = need / sizeof(HMODULE); if (n > 128) n = 128;
@@ -2119,11 +2119,19 @@ static int gm_launch_ex(void *kern,
           uint32_t u;
           char lb[512]; int ll = 0;
           ll = snprintf(lb, sizeof lb, "launch_ex p%d:", kk2);
+          if (ll < 0) ll = 0; else if ((size_t)ll >= sizeof lb) ll = (int)sizeof lb - 1;
           for (u = 0; u + 8 <= sizes[kk2]; u += 8) {
               uint64_t v = 0;
               memcpy(&v, data + o2 + u, 8);
-              ll += snprintf(lb + ll, sizeof lb - ll, " %llx", v);
-              if ((u / 8) % 8 == 7) { gm_log("%s\n", lb); ll = snprintf(lb, sizeof lb, "launch_ex p%d+%u:", kk2, u + 8); }
+              if ((size_t)ll < sizeof lb) {
+                  int w = snprintf(lb + ll, sizeof lb - (size_t)ll, " %llx", v);
+                  if (w > 0) ll += ((size_t)w < sizeof lb - (size_t)ll) ? w : (int)(sizeof lb - 1 - (size_t)ll);
+              }
+              if ((u / 8) % 8 == 7) {
+                  gm_log("%s\n", lb);
+                  ll = snprintf(lb, sizeof lb, "launch_ex p%d+%u:", kk2, u + 8);
+                  if (ll < 0) ll = 0; else if ((size_t)ll >= sizeof lb) ll = (int)sizeof lb - 1;
+              }
           }
           if (ll > 0) gm_log("%s\n", lb);
           o2 += sizes[kk2];
@@ -2930,10 +2938,13 @@ static void gm_dump_ascii(const char *tag, const void *p, unsigned maxlen) {
     n = gm_avail(p); if (n > maxlen) n = maxlen;
     gm_log("%s asciilen=%u\n", tag, n);
     for (i = 0; i < n; i += 16) {
-        char hb[40], ab[18]; int hl = 0;
+        char hb[40], ab[18]; int hl = 0; hb[0] = 0;
         for (j = 0; j < 16 && i + j < n; j++) {
             unsigned char c = ((const unsigned char *)p)[i + j];
-            hl += snprintf(hb + hl, sizeof hb - hl, "%02x", c);
+            if ((size_t)hl < sizeof hb) {
+                int w = snprintf(hb + hl, sizeof hb - (size_t)hl, "%02x", c);
+                if (w > 0) hl += ((size_t)w < sizeof hb - (size_t)hl) ? w : (int)(sizeof hb - 1 - (size_t)hl);
+            }
             ab[j] = (c >= 32 && c < 127) ? (char)c : '.';
         }
         ab[j] = 0;
@@ -2960,9 +2971,12 @@ static void gm_dump_ptrs(const char *tag, const void *p) {
         if (a == 0) continue;
         m = a > 32 ? 32 : a;
         memcpy(b, t, m);
-        hl = 0;
+        hl = 0; hx[0] = 0;
         for (j = 0; j < m; j++) {
-            hl += snprintf(hx + hl, sizeof hx - hl, "%02x", b[j]);
+            if ((size_t)hl < sizeof hx) {
+                int w = snprintf(hx + hl, sizeof hx - (size_t)hl, "%02x", b[j]);
+                if (w > 0) hl += ((size_t)w < sizeof hx - (size_t)hl) ? w : (int)(sizeof hx - 1 - (size_t)hl);
+            }
             as[j] = (b[j] >= 32 && b[j] < 127) ? (char)b[j] : '.';
         }
         hx[hl] = 0; as[m] = 0;
@@ -3144,8 +3158,8 @@ static int gm_slot_fwd_g(const unsigned char *guid, unsigned slot,
         gm_log("s7wr p1=%llx w1=%u rw=%u p2=%llx w2=%u rw=%u\n", (unsigned long long)p1, w1 = gm_avail(p1), gm_writable(p1), (unsigned long long)p2, w2 = gm_avail(p2), gm_writable(p2));
         /* DIAG: why is a non-NULL arg unreadable (g4s1 p1 w1=0)? Dump VQ state. */
         if (w1 == 0 && p1) { MEMORY_BASIC_INFORMATION mi1;
-            if (VirtualQuery(p1, &mi1, sizeof mi1)) gm_log("s7mi1 st=%lx prot=%lx base=%llx sz=%llx\n", mi1.State, mi1.Protect, (unsigned long long)mi1.BaseAddress, (unsigned long long)mi1.RegionSize);
-            else gm_log("s7mi1 VQfail err=%lu\n", GetLastError()); }
+            if (VirtualQuery(p1, &mi1, sizeof mi1)) gm_log("s7mi1 st=%lx prot=%lx base=%llx sz=%llx\n", (unsigned long)mi1.State, (unsigned long)mi1.Protect, (unsigned long long)mi1.BaseAddress, (unsigned long long)mi1.RegionSize);
+            else gm_log("s7mi1 VQfail err=%lu\n", (unsigned long)GetLastError()); }
         { void *tib = (void *)__readgsqword(0x30); unsigned long long sb = 0, sl = 0;
           if (tib) { memcpy(&sb, (char *)tib + 8, 8); memcpy(&sl, (char *)tib + 16, 8); }
           gm_log("s7stk p1instk=%d p2instk=%d\n",
@@ -3551,7 +3565,7 @@ static int cud_slot7(void *p1, void *p2) {
                 if (gm_avail(p2) >= 16) e2 = ((unsigned long long *)p2)[1];
                 if (e1) { a1 = gm_avail((void *)e1); if (a1 >= 8) q1 = *(unsigned long long *)e1; }
                 if (e2) { a2 = gm_avail((void *)e2); if (a2 >= 8) q2 = *(unsigned long long *)e2; }
-                gm_log("s7pt e1=%llx a1=%u q1=%llx e2=%llx a2=%u q2=%llx\n", e1, a1, q1, e2, a2, q2); }
+                gm_log("s7pt e1=%llx a1=%llu q1=%llx e2=%llx a2=%llu q2=%llx\n", e1, a1, q1, e2, a2, q2); }
               { const void *ts[14] = {(const void*)&cud_slot1,(const void*)&cud_slot2,(const void*)&cud_slot3,(const void*)&cud_slot4,(const void*)&cud_slot5,(const void*)&cud_slot6,(const void*)&cud_slot7,(const void*)&cud_slot8,(const void*)&cud_slot9,(const void*)&cud_slot10,(const void*)&cud_slot11,(const void*)&cud_slot12,(const void*)&a094_slot2,(const void*)&a094_slot6};
                 int fi0 = -1, fi8 = -1; for (int ti = 0; ti < 14; ti++) { if (f0 == (unsigned long long)ts[ti]) fi0 = ti + 1; if (f8 == (unsigned long long)ts[ti]) fi8 = ti + 1; }
                 gm_log("s7id fi0=%d fi8=%d\n", fi0, fi8); } } }
