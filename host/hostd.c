@@ -7296,8 +7296,10 @@ static int gm_vmci_get_af(void) {
                      gm_wcs_has_ci(buf[i].szProtocol, L"vsock") ||
                      gm_wcs_has_ci(buf[i].szProtocol, L"vmware"))) {
                     af = buf[i].iAddressFamily;
-                    free(buf);
-                    if (af > 0) return af;
+                    if (af > 0) {
+                        free(buf);
+                        return af;
+                    }
                 }
             }
             for (i = 0; i < n; i++) {
