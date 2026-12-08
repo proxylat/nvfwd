@@ -3522,7 +3522,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                 static uint64_t c_in1[8], c_in2[8];
                 static uint8_t c_out1[64], c_out2[64], c_peek[64];
                 static int32_t c_status = -1; static int32_t c_peek_ok = 0;
-                int oneshot = (memcmp(q.guid, g1, 16) == 0 ||
+                volatile int oneshot = (memcmp(q.guid, g1, 16) == 0 ||
                                memcmp(q.guid, g2, 16) == 0 ||
                                memcmp(q.guid, g3, 16) == 0);
                 if (oneshot && c_status >= 0 && memcmp(q.guid, c_guid, 16) == 0 &&
