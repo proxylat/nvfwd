@@ -1,0 +1,79 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      should_release: ${{ steps.bump.outputs.should_release }}
+      next_tag: ${{ steps.bump.outputs.next_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Detect release signal and create tag
+        id: bump
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bump=""
+          labels="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" --jq '.[0].labels[].name' 2>/dev/null || true)"
+          for lbl in $labels; do
+            case "$lbl" in
+              release:major) bump="major" ;;
+              release:minor) [ "$bump" = "major" ] || bump="minor" ;;
+              release:patch) [ -n "$bump" ] || bump="patch" ;;
+            esac
+          done
+          msg="$(git log -1 --format=%B "$HEAD_SHA")"
+          if printf '%s\n' "$msg" | grep -qiE '^BREAKING( CHANGE)?:'; then
+            bump="major"
+          elif [ -z "$bump" ] && printf '%s\n' "$msg" | grep -qiE '^Release:\s*(major|minor|patch)\b'; then
+            bump="$(printf '%s\n' "$msg" | sed -nE 's/^Release:[[:space:]]*(major|minor|patch).*/\1/Ip' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          fi
+          if [ -z "$bump" ]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+          cur="${latest#v}"
+          [ -n "$cur" ] || cur="0.0.0"
+          next_ver="$(python3 - "$cur" "$bump" <<'PY'
+          import sys
+          maj, min_, pat = (int(x) for x in sys.argv[1].split(".")[:3])
+          b = sys.argv[2]
+          if b == "major": maj, min_, pat = maj + 1, 0, 0
+          elif b == "minor": min_, pat = min_ + 1, 0
+          else: pat += 1
+          print(f"{maj}.{min_}.{pat}")
+          PY
+          )"
+          next_tag="v${next_ver}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$next_tag" -m "release: ${next_tag}"
+          git push origin "$next_tag"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "next_tag=${next_tag}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.detect.outputs.next_tag }}
+    permissions:
+      contents: write
