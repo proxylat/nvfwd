@@ -11,16 +11,76 @@ permissions:
 jobs:
   asan-ubsan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build hostd with ASan + UBSan
+
+      - name: Build and smoke-test hostd with ASan + UBSan
         run: |
           mkdir -p build
-          gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-            -D_GNU_SOURCE -Wall -Wextra -o build/hostd-san \
+          gcc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -fsanitize-address-use-after-scope -fno-omit-frame-pointer \
+            -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wformat-security \
+            -o build/hostd-san \
             host/hostd.c host/guard.c host/log.c host/mon.c host/sched.c host/ver.c \
             host/mod_cache.c host/deps.c host/vk_host.c host/llm_sup.c host/gpu_enum.c \
             host/gguf_plan.c host/vt_host.c \
             -lpthread -ldl -lm
           ls -la build/hostd-san
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+            UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            bash -c '
+              ./build/hostd-san --bind 127.0.0.1 --port 0 &
+              pid=$!
+              sleep 1
+              kill -TERM "$pid"
+              wait "$pid"
+            '
+
+      - name: Build shim with ASan + UBSan
+        run: |
+          mkdir -p build/san_shim
+          SAN="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fsanitize-address-use-after-scope -fno-omit-frame-pointer -fPIC -D_GNU_SOURCE -Wall -Wextra"
+          pids=()
+          gcc $SAN -c shim/net.c -o build/san_shim/net.o & pids+=($!)
+          g++ $SAN -c shim/stubs.cpp -o build/san_shim/stubs.o & pids+=($!)
+          g++ $SAN -c shim/cpu.cpp -o build/san_shim/cpu.o & pids+=($!)
+          g++ $SAN -c shim/cudnn.cpp -o build/san_shim/cudnn.o & pids+=($!)
+          gcc $SAN -c shim/vk_icd.c -o build/san_shim/vk_icd.o & pids+=($!)
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          g++ -shared -fsanitize=address,undefined -o build/san_shim/libnvfwd.so \
+            build/san_shim/stubs.o build/san_shim/cpu.o build/san_shim/net.o -lpthread -ldl
+          g++ -shared -fsanitize=address,undefined -o build/san_shim/libcudnn.so.9 \
+            build/san_shim/cudnn.o -Wl,-soname,libcudnn.so.9 -Wl,--version-script,shim/cudnn.map
+          gcc -shared -fsanitize=address,undefined -o build/san_shim/libvulkan_nvfwd.so \
+            build/san_shim/vk_icd.o build/san_shim/net.o -lpthread
+          rm -rf build/san_shim
+
+  static-analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run gcc -fanalyzer on host/*.c
+        run: |
+          gcc -O2 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wformat-security \
+            -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE \
+            -fanalyzer -fsyntax-only host/*.c
+
+      - name: Install and run clang-tidy on host/*.c
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang-tidy
+          printf '%s\n' host/*.c | xargs -P "$(nproc)" -I{} clang-tidy \
+            --checks='-*,bugprone-*,cert-*,clang-analyzer-*,security-*,-bugprone-easily-swappable-parameters,-bugprone-reserved-identifier,-cert-dcl37-c,-cert-dcl51-cpp,-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,-cert-err33-c,-bugprone-multi-level-implicit-pointer-conversion,-bugprone-signed-bitwise,-bugprone-branch-clone,-bugprone-unchecked-string-to-number-conversion,-cert-err34-c,-bugprone-macro-parentheses,-bugprone-assignment-in-if-condition,-clang-analyzer-optin.performance.Padding' \
+            {} -- -D_GNU_SOURCE -O2
+
+      - name: Run ripwire lint (if available)
+        run: |
+          if command -v ripwire >/dev/null 2>&1; then
+            ripwire --lint \
+              --lint-select=unsafe-c-fn,weak-crypto,suspicious-semicolon,self-assign,unreachable-code,cache- \
+              host/ shim/
+          else
+            echo "ripwire not installed in runner; skipping"
+          fi

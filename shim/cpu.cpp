@@ -858,7 +858,7 @@ static void run_rows(int M, int N, int K, gm_rmat A, const float *Bp,
 /* Full dispatch: any C strides. Returns 0 or 801. */
 static int gm_sgemm(int M, int N, int K, gm_rmat A, gm_rmat B, const float *Cp,
                     int Crs, int Ccs, float alpha, float beta) {
-    LARGE_INTEGER t0, t1, fr;
+    LARGE_INTEGER t0 = {0}, t1, fr;
     int use_blas = 0, fma = 0, st = 0;
     float *Bp = NULL;
     if (M <= 0 || N <= 0) return 0;

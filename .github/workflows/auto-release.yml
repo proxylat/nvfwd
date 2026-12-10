@@ -77,3 +77,5 @@ jobs:
       tag: ${{ needs.detect.outputs.next_tag }}
     permissions:
       contents: write
+      id-token: write
+      attestations: write

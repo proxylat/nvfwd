@@ -1607,7 +1607,8 @@ static void gm_lc_reg(uint64_t fake) {
  * Runs once at the first nocount (all loads done by then). Plant nothing. */
 static void gm_ksweep(void) {
     static int done = 0; int li;
-    if (done) return; done = 1;
+    if (done) return;
+    done = 1;
     gm_log("ksweep start libs=%d\n", gm_lc_all_n);
     for (li = 0; li < gm_lc_all_n; li++) {
         gm_req_lib_enum_kernels_t eq; void *er = NULL; uint32_t erl = 0;
@@ -2109,7 +2110,8 @@ static int gm_launch_ex(void *kern,
           if (e && gm_avail((void *)(uintptr_t)e) >= 8) {
               memcpy(&w, (void *)(uintptr_t)e, 8); rd = 1;
           }
-          ll += snprintf(lb + ll, sizeof lb - ll, " P%d=%llx->%llx%s", kk, e, w,
+          ll += snprintf(lb + ll, sizeof lb - ll, " P%d=%llx->%llx%s", kk,
+                         (unsigned long long)e, (unsigned long long)w,
                          (rd && gm_is_devfake(w)) ? "*" : "");
       }
       gm_log("%s\n", lb);
@@ -2124,7 +2126,8 @@ static int gm_launch_ex(void *kern,
               uint64_t v = 0;
               memcpy(&v, data + o2 + u, 8);
               if ((size_t)ll < sizeof lb) {
-                  int w = snprintf(lb + ll, sizeof lb - (size_t)ll, " %llx", v);
+                  int w = snprintf(lb + ll, sizeof lb - (size_t)ll, " %llx",
+                                   (unsigned long long)v);
                   if (w > 0) ll += ((size_t)w < sizeof lb - (size_t)ll) ? w : (int)(sizeof lb - 1 - (size_t)ll);
               }
               if ((u / 8) % 8 == 7) {
@@ -2368,7 +2371,8 @@ static int gm_cpu_ew_bin(void **params, unsigned npar) {
         } else {
         memcpy(&c, (void *)(uintptr_t)(p1 + 104), 8);
         { uint64_t dd[24] = {0}; unsigned da = gm_avail((void *)(uintptr_t)p1);
-          if (da > 192) da = 192; memcpy(dd, (void *)(uintptr_t)p1, da);
+          if (da > 192) da = 192;
+          memcpy(dd, (void *)(uintptr_t)p1, da);
           gm_log("cpured p1=%llx c=%llx w=%llx %llx %llx %llx %llx %llx %llx %llx\n",
               p1, c, dd[0], dd[1], dd[2], dd[3], dd[4], dd[5], dd[6], dd[7]);
           gm_log("cpured p1+8: %llx %llx %llx %llx %llx %llx %llx %llx\n",
@@ -5342,7 +5346,8 @@ static void gm_patch_cudart_103(void *modbase) {
     static const unsigned char nop6[6] = {0x90,0x90,0x90,0x90,0x90,0x90};
     long ps;
     uintptr_t a, e;
-    if (done) return; done = 1;
+    if (done) return;
+    done = 1;
     if (!modbase) return;
     /* Build 12.6 shape: 6-byte jne at a fixed offset (torch 2.14.1+cu126). */
     p = (unsigned char *)modbase + 0x3a612;

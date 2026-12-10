@@ -39,19 +39,27 @@ def run_ver(cmd):
         return exe
 
 
+def urlopen_https(req, timeout):
+    url = req.full_url if isinstance(req, urllib.request.Request) else req
+    if not str(url).startswith("https://"):
+        raise ValueError(f"Unsupported URL scheme: {url}")
+    # Scheme validated as https above.
+    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310
+
+
 def probe_newest_cu_tag(timeout_s=3.0):
     try:
         req = urllib.request.Request(
             PYTORCH_WHL_ROOT, headers={"Accept": "text/html"}
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with urlopen_https(req, timeout=timeout_s) as resp:
             html = resp.read(262144).decode("utf-8", "ignore")
         tags = set(re.findall(r"\b(cu\d{3,4})\b", html))
         for tag in sorted(tags, key=ver_key, reverse=True):
             pkg_url = f"{PYTORCH_WHL_ROOT}{tag}/torch/"
             try:
                 head = urllib.request.Request(pkg_url, method="HEAD")
-                with urllib.request.urlopen(head, timeout=timeout_s):
+                with urlopen_https(head, timeout=timeout_s):
                     return tag
             except urllib.error.URLError:
                 continue
@@ -67,7 +75,7 @@ def probe_dxvk_latest(timeout_s=5.0):
             "User" + "-Agent": "nvfwd-setup",
         }
         req = urllib.request.Request(DXVK_API_URL, headers=hdrs)
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with urlopen_https(req, timeout=timeout_s) as resp:
             data = json.loads(resp.read(524288).decode("utf-8", "ignore"))
         tag = data.get("tag_name") or ""
         for asset in data.get("assets", []):
@@ -289,7 +297,7 @@ def install_dxvk(root):
     print(f"Downloading DXVK {tag} ({name}) from {url}")
     req = urllib.request.Request(url, headers={"User" + "-Agent": "nvfwd-setup"})
     try:
-        with urllib.request.urlopen(req, timeout=60.0) as resp:
+        with urlopen_https(req, timeout=60.0) as resp:
             raw = resp.read()
     except (OSError, urllib.error.URLError) as exc:
         print(f"error: DXVK download failed: {exc}", file=sys.stderr)
