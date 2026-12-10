@@ -40,11 +40,27 @@ def run_ver(cmd):
 
 
 def urlopen_https(req, timeout):
-    url = req.full_url if isinstance(req, urllib.request.Request) else req
-    if not str(url).startswith("https://"):
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    if not url.startswith("https://"):
         raise ValueError(f"Unsupported URL scheme: {url}")
-    # Scheme validated as https above.
-    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310
+    curl_exe = shutil.which("curl")
+    if not curl_exe:
+        raise RuntimeError("curl not found in PATH")
+    cmd = [
+        curl_exe,
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--tlsv1.2",
+        "--max-time",
+        str(int(max(1, timeout))),
+    ]
+    if isinstance(req, urllib.request.Request):
+        for k, v in req.header_items():
+            cmd.extend(["-H", f"{k}: {v}"])
+    cmd.append(url)
+    out = subprocess.check_output(cmd)
+    return io.BytesIO(out)
 
 
 def probe_newest_cu_tag(timeout_s=3.0):
