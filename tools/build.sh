@@ -7,7 +7,7 @@ cd "$D"
 OUT_DIR="${OUT_DIR:-build}"
 mkdir -p "$OUT_DIR"
 CFLAGS=(-fPIC -O2 -D_GNU_SOURCE -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2)
-LDFLAGS=(-Wl,-z,relro,-z,now -Wl,-z,noexecstack)
+LDFLAGS=("-Wl,-z,relro,-z,now" "-Wl,-z,noexecstack")
 if [ "${NVFWD_PROFILE:-0}" = "1" ]; then
   CFLAGS+=(-DNVFWD_PROFILE=1)
 fi

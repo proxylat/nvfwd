@@ -169,7 +169,12 @@ jobs:
       - name: Install and run clang-tidy on host/*.c and shim/*.c
         run: |
           set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y clang-tidy
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          else
+            sudo apt-get update
+          fi
+          sudo apt-get install -y clang-tidy
           printf '%s\n' host/*.c shim/*.c | xargs -P "$(nproc)" -I{} clang-tidy \
             --warnings-as-errors='*' \
             --checks='-*,bugprone-*,cert-*,clang-analyzer-*,security-*,-bugprone-easily-swappable-parameters,-bugprone-reserved-identifier,-cert-dcl37-c,-cert-dcl51-cpp,-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,-cert-err33-c,-bugprone-multi-level-implicit-pointer-conversion,-bugprone-signed-bitwise,-bugprone-branch-clone,-bugprone-unchecked-string-to-number-conversion,-cert-err34-c,-bugprone-macro-parentheses,-bugprone-assignment-in-if-condition,-clang-analyzer-optin.performance.Padding,-clang-analyzer-optin.taint.GenericTaint' \
@@ -185,7 +190,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install MinGW-w64 toolchain
-        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+        run: |
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          else
+            sudo apt-get update
+          fi
+          sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
       - name: Cross-compile Windows hostd and guest DLLs
         run: |
           set -euo pipefail

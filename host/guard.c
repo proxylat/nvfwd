@@ -328,14 +328,16 @@ static int toml_apply_server(const char *k, const char *v)
         return 0;
     }
     if (strcmp(k, "bind") == 0) {
+        size_t n = strlen(v);
         if (!v[0]) { g_cfg.bind[0] = '\0'; return 0; }
-        if (strlen(v) >= sizeof g_cfg.bind) return -1;
-        snprintf(g_cfg.bind, sizeof g_cfg.bind, "%s", v);
+        if (n >= sizeof g_cfg.bind) return -1;
+        memcpy(g_cfg.bind, v, n + 1);
         return 0;
     }
     if (strcmp(k, "lan_ip") == 0) {
-        if (strlen(v) >= sizeof g_cfg.lan_ip) return -1;
-        snprintf(g_cfg.lan_ip, sizeof g_cfg.lan_ip, "%s", v);
+        size_t n = strlen(v);
+        if (n >= sizeof g_cfg.lan_ip) return -1;
+        memcpy(g_cfg.lan_ip, v, n + 1);
         return 0;
     }
     if (strcmp(k, "vsock") == 0) {
@@ -574,8 +576,9 @@ static int toml_apply_mask(const char *k, const char *v)
     if (strcmp(k, "mask_ids") == 0)
         return toml_parse_bool(v, &g_cfg.mask_ids);
     if (strcmp(k, "gpu_fakename") == 0) {
-        if (strlen(v) >= sizeof g_cfg.gpu_fakename) return -1;
-        snprintf(g_cfg.gpu_fakename, sizeof g_cfg.gpu_fakename, "%s", v);
+        size_t n = strlen(v);
+        if (n >= sizeof g_cfg.gpu_fakename) return -1;
+        memcpy(g_cfg.gpu_fakename, v, n + 1);
         return 0;
     }
     return 1;

@@ -63,8 +63,11 @@ static int parse_lvl(const char *s, int *out)
     char buf[16];
     size_t i;
     if (!s || !*s) return -1;
-    for (i = 0; i + 1 < sizeof(buf) && s[i]; i++)
-        buf[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + ('a' - 'A')) : s[i];
+    for (i = 0; i + 1 < sizeof(buf) && s[i]; i++) {
+        char ch = s[i];
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + ('a' - 'A'));
+        buf[i] = ch;
+    }
     if (s[i] != '\0') return -1;
     buf[i] = '\0';
     if (strcmp(buf, "err") == 0 || strcmp(buf, "error") == 0) {

@@ -3802,11 +3802,13 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                         static unsigned char *ob = NULL;
                         static uint32_t obcap = 0;
                         unsigned char *o2 = (q->flags & 4) ? (H1 + 24) : H2;
-                        if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
-                        if (n1 + n2 && !ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
-                        if ((n1 + n2) && !ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
-                        if (n1) memcpy(ob, H1, n1);
-                        if (o2) memcpy(ob + n1, o2, n2); else memset(ob + n1, 0, n2);
+                        if (n1 + n2) {
+                            if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
+                            if (!ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
+                            if (!ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
+                            if (n1) memcpy(ob, H1, n1);
+                            if (o2) memcpy(ob + n1, o2, n2); else memset(ob + n1, 0, n2);
+                        }
                         free(H1);
                         free(H2);
                         return reply(c, op, &r, sizeof r, ob, n1 + n2);
@@ -3888,11 +3890,13 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                     {
                         static unsigned char *ob = NULL;
                         static uint32_t obcap = 0;
-                        if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
-                        if (n1 + n2 && !ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
-                        if ((n1 + n2) && !ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
-                        if (n1) memcpy(ob, H1, n1);
-                        if (n2 && H2) memcpy(ob + n1, H2, n2); else if (n2) memset(ob + n1, 0, n2);
+                        if (n1 + n2) {
+                            if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
+                            if (!ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
+                            if (!ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
+                            if (n1) memcpy(ob, H1, n1);
+                            if (n2 && H2) memcpy(ob + n1, H2, n2); else if (n2) memset(ob + n1, 0, n2);
+                        }
                         free(H1);
                         free(H2);
                         return reply(c, op, &r, sizeof r, ob, n1 + n2);

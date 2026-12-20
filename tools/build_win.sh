@@ -8,7 +8,7 @@ OUT_DIR="${OUT_DIR:-build}"
 mkdir -p "$OUT_DIR/win"
 X="${NVFWD_MINGW:-x86_64-w64-mingw32-}"
 CFLAGS=(-O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2)
-LDFLAGS=(-Wl,--no-insert-timestamp,--nxcompat,--dynamicbase,--high-entropy-va)
+LDFLAGS=("-Wl,--no-insert-timestamp,--nxcompat,--dynamicbase,--high-entropy-va")
 
 pids=()
 "${X}gcc" "${CFLAGS[@]}" -Werror -frandom-seed=net -c shim/net.c -o "$OUT_DIR/win/net.o" & pids+=($!)
