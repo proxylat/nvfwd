@@ -217,7 +217,7 @@ void mod_cache_init(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         const char *val = mc_arg(argc, argv, &i, "--mod-cache-max");
         if (val) {
-            if (mc_parse_u32(val, &v) == 0 && v <= 65536u) g_mc_max = v;
+            if (mc_parse_u32(val, &v) == 0) g_mc_max = v;
             else log_msg(LOG_ERR, "modcache: invalid --mod-cache-max=%s\n", val);
             continue;
         }
@@ -233,9 +233,14 @@ void mod_cache_init(int argc, char **argv)
     g_mc_seq = 0;
     g_mc_hits = 0;
     g_mc_misses = 0;
-    if (g_mc_max > 0 && g_mc_max <= 65536u) {
-        g_mc_slots = (mc_slot_t *)calloc(g_mc_max, sizeof(mc_slot_t));
-        if (!g_mc_slots) g_mc_max = 0;
+    {
+        uint32_t nslots = g_mc_max;
+        if (nslots > MC_HARD_MAX) nslots = MC_HARD_MAX;
+        if (nslots > 0) {
+            g_mc_max = nslots;
+            g_mc_slots = (mc_slot_t *)calloc(nslots, sizeof(mc_slot_t));
+            if (!g_mc_slots) g_mc_max = 0;
+        }
     }
     LeaveCriticalSection(&g_mc_cs);
 }
