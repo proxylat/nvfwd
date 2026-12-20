@@ -14,7 +14,7 @@ fi
 
 pids=()
 gcc "${CFLAGS[@]}" -Werror -c shim/net.c -o "$OUT_DIR/net.o" & pids+=($!)
-g++ "${CFLAGS[@]}" -c shim/stubs.cpp -o "$OUT_DIR/stubs.o" & pids+=($!)
+g++ "${CFLAGS[@]}" -Werror -c shim/stubs.cpp -o "$OUT_DIR/stubs.o" & pids+=($!)
 g++ "${CFLAGS[@]}" -Werror -O3 -c shim/cpu.cpp -o "$OUT_DIR/cpu.o" & pids+=($!)
 g++ "${CFLAGS[@]}" -Werror -c shim/cudnn.cpp -o "$OUT_DIR/cudnn.o" & pids+=($!)
 gcc "${CFLAGS[@]}" -Werror -c shim/vk_icd.c -o "$OUT_DIR/vk_icd.o" & pids+=($!)

@@ -12,7 +12,7 @@ LDFLAGS=(-Wl,--no-insert-timestamp,--nxcompat,--dynamicbase,--high-entropy-va)
 
 pids=()
 "${X}gcc" "${CFLAGS[@]}" -Werror -frandom-seed=net -c shim/net.c -o "$OUT_DIR/win/net.o" & pids+=($!)
-"${X}g++" "${CFLAGS[@]}" -frandom-seed=stubs -c shim/stubs.cpp -o "$OUT_DIR/win/stubs.o" & pids+=($!)
+"${X}g++" "${CFLAGS[@]}" -Werror -frandom-seed=stubs -c shim/stubs.cpp -o "$OUT_DIR/win/stubs.o" & pids+=($!)
 "${X}g++" "${CFLAGS[@]}" -Werror -O3 -frandom-seed=cpu -c shim/cpu.cpp -o "$OUT_DIR/win/cpu.o" & pids+=($!)
 "${X}gcc" "${CFLAGS[@]}" -Werror -frandom-seed=vk_icd -c shim/vk_icd.c -o "$OUT_DIR/win/vk_icd.o" & pids+=($!)
 "${X}g++" "${CFLAGS[@]}" -Werror -frandom-seed=cudnn -c shim/cudnn.cpp -o "$OUT_DIR/win/cudnn.o" & pids+=($!)

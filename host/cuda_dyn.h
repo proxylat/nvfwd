@@ -214,10 +214,10 @@ static HMODULE cu_open_driver(void) {
     h = LoadLibraryA(path);
   if (!h) {
     UINT sn = GetSystemDirectoryA(path, sizeof path);
-    if (sn > 0 && sn + sizeof("\\") + sizeof(GM_NVCUDA_NAME) <= sizeof path) {
-      strcat(path, "\\");
-      strcat(path, GM_NVCUDA_NAME);
-      h = LoadLibraryA(path);
+    if (sn > 0 && sn < sizeof path) {
+      int wn = snprintf(path + sn, sizeof path - sn, "\\%s", GM_NVCUDA_NAME);
+      if (wn > 0 && (size_t)wn < sizeof path - sn)
+        h = LoadLibraryA(path);
     }
   }
 #else

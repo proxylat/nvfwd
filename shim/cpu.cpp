@@ -32,9 +32,10 @@ static const char *gm_temp_path(const char *name, const char *fn) {
     r = GetEnvironmentVariableA(name, buf, sizeof bufs[0]);
     if (r > 0 && r < (DWORD)sizeof bufs[0]) return buf;
     tn = GetTempPathA(sizeof bufs[0], buf);
-    if (tn > 0 && tn + strlen(fn) + 1 <= sizeof bufs[0]) {
-        strcat(buf, fn);
-        return buf;
+    if (tn > 0 && tn < (DWORD)sizeof bufs[0]) {
+        int wn = snprintf(buf + tn, sizeof bufs[0] - tn, "%s", fn);
+        if (wn >= 0 && (size_t)wn < sizeof bufs[0] - tn)
+            return buf;
     }
     return fn;
 #else
@@ -436,9 +437,10 @@ int gm_cpu_luid(void *id, unsigned *mask) {
 }
 int gm_cpu_pci(char *id, int len) {
     const char *s = "0000:01:00.0";
+    int n;
     if (!id || len < (int)strlen(s) + 1) return GM_NOTSUP;
-    strcpy(id, s);
-    return 0;
+    n = snprintf(id, (size_t)len, "%s", s);
+    return (n >= 0 && n < len) ? 0 : GM_NOTSUP;
 }
 int gm_cpu_bypci(int *dev, const char *id) {
     if (!dev || !id) return GM_NOTSUP;
@@ -2397,7 +2399,6 @@ static int cpu_cbSgemm(void *h, int ta, int tb, int m, int n, int k,
                              (unsigned long long)(uintptr_t)C,
                              ma.rs, ma.cs, mb.rs, mb.cs, 1, ldc, 1, ldc,
                              m, n, k, *alpha, *beta, NULL);
-        return st2;
     }
     return gm_sgemm(m, n, k, ma, mb, C, 1, ldc, *alpha, *beta);
 }

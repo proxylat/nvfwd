@@ -4511,10 +4511,14 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
             if (want == 0 || want > GT_CHUNK) want = GT_CHUNK;
         }
         nlen = strlen(name);
-        if (nlen > 0 && nlen <= 64) {
+        if (nlen > 0 && nlen <= 64 && !strstr(name, "..")) {
             for (i = 0; i < nlen; i++) {
-                char ch = name[i];
-                if (ch == '/' || ch == '\\' || ch == ':') break;
+                unsigned char ch = (unsigned char)name[i];
+                int ok_ch = (ch >= 'A' && ch <= 'Z') ||
+                            (ch >= 'a' && ch <= 'z') ||
+                            (ch >= '0' && ch <= '9') ||
+                            ch == '.' || ch == '_' || ch == '-';
+                if (!ok_ch) break;
             }
             if (i == nlen &&
                 (!strncmp(name, "nvfwd_", 6) ||
@@ -4526,7 +4530,40 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
             rh.st = GM_ERR_BAD_MSG; rh._rsv = 0; rh.total = 0;
             return reply(c, op, &rh, sizeof rh, NULL, 0);
         }
-        fp = fopen(name, "rb");
+#ifdef _WIN32
+        {
+            char cwd_abs[MAX_PATH], target_abs[MAX_PATH];
+            size_t clen;
+            if (_fullpath(cwd_abs, ".", sizeof(cwd_abs)) &&
+                _fullpath(target_abs, name, sizeof(target_abs))) {
+                clen = strlen(cwd_abs);
+                while (clen > 0 && (cwd_abs[clen - 1] == '\\' || cwd_abs[clen - 1] == '/'))
+                    cwd_abs[--clen] = '\0';
+                if (clen > 0 && _strnicmp(target_abs, cwd_abs, clen) == 0 &&
+                    (target_abs[clen] == '\\' || target_abs[clen] == '/'))
+                    fp = fopen(target_abs, "rb");
+            }
+        }
+#else
+        {
+            char cwd_abs[4096], target_abs[4096];
+            size_t clen;
+            if (realpath(".", cwd_abs) && realpath(name, target_abs)) {
+                clen = strlen(cwd_abs);
+                while (clen > 1 && cwd_abs[clen - 1] == '/')
+                    cwd_abs[--clen] = '\0';
+                if ((clen == 1 && cwd_abs[0] == '/' && target_abs[0] == '/') ||
+                    (clen > 1 && strncmp(target_abs, cwd_abs, clen) == 0 &&
+                     target_abs[clen] == '/')) {
+                    int fd = openat(AT_FDCWD, name, O_RDONLY | O_NOFOLLOW);
+                    if (fd >= 0) {
+                        fp = fdopen(fd, "rb");
+                        if (!fp) close(fd);
+                    }
+                }
+            }
+        }
+#endif
         if (!fp) {
             rh.st = GM_ERR_NOT_SUPPORTED; rh._rsv = 0; rh.total = 0;
             return reply(c, op, &rh, sizeof rh, NULL, 0);
