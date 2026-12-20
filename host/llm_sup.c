@@ -56,7 +56,7 @@ static uint64_t lx_parse_size(const char *s)
     v = strtoull(s, &end, 10);
     if (end == s) return 0;
     if (*end) {
-        char c = (char)toupper((unsigned char)*end);
+        char c = (*end >= 'a' && *end <= 'z') ? (char)(*end - ('a' - 'A')) : *end;
         if (end[1] != '\0') return 0;
         if (c == 'K') m = 1024ULL;
         else if (c == 'M') m = 1024ULL * 1024ULL;
@@ -480,7 +480,7 @@ static uint64_t parse_size(const char *s)
     v = strtoull(s, &end, 10);
     if (end == s) return 0;
     if (*end) {
-        char c = (char)toupper((unsigned char)*end);
+        char c = (*end >= 'a' && *end <= 'z') ? (char)(*end - ('a' - 'A')) : *end;
         if (end[1] != '\0') return 0;
         if (c == 'K') m = 1024ULL;
         else if (c == 'M') m = 1024ULL * 1024ULL;

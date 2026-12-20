@@ -1349,7 +1349,7 @@ int vk_host_dispatch(gm_client_t *cl, uint32_t op, const uint8_t *body,
         uint32_t i;
         int32_t vrc;
         if (len < sizeof *q || q->bind_count > 64u ||
-            len != sizeof *q + q->bind_count * (uint32_t)sizeof(gm_vk_dsl_bind_t) ||
+            len != sizeof *q + (size_t)q->bind_count * sizeof(gm_vk_dsl_bind_t) ||
             vk_get_dev(cid, q->dev, &de, &fn) != 0)
             return vk_ret_h(rbuf, rcap, rlen, GM_ERR_BAD_MSG, 0, 0);
         if (!fn->cdsl) return vk_ret_h(rbuf, rcap, rlen, GM_ERR_NOT_SUPPORTED, 0, 0);
@@ -1513,7 +1513,7 @@ int vk_host_dispatch(gm_client_t *cl, uint32_t op, const uint8_t *body,
         vk_wdesc_t wd[64];
         uint32_t i;
         if (len < sizeof *q || q->write_count == 0 || q->write_count > 64u ||
-            len != sizeof *q + q->write_count * (uint32_t)sizeof(gm_vk_desc_write_t) ||
+            len != sizeof *q + (size_t)q->write_count * sizeof(gm_vk_desc_write_t) ||
             vk_get_dev(cid, q->dev, &de, &fn) != 0)
             return vk_ret_rc(rbuf, rcap, rlen, GM_ERR_BAD_MSG, 0);
         if (!fn->udsets) return vk_ret_rc(rbuf, rcap, rlen, GM_ERR_NOT_SUPPORTED, 0);
@@ -1589,7 +1589,7 @@ int vk_host_dispatch(gm_client_t *cl, uint32_t op, const uint8_t *body,
         const vk_dev_fn_t *fn;
         const gm_vk_buf_copy_t *reg;
         if (len < sizeof *q || q->region_count == 0 || q->region_count > 64u ||
-            len != sizeof *q + q->region_count * (uint32_t)sizeof(gm_vk_buf_copy_t) ||
+            len != sizeof *q + (size_t)q->region_count * sizeof(gm_vk_buf_copy_t) ||
             vk_get_ent(cid, VK_K_CMD, q->cmd, &ce) != 0 ||
             vk_get_ent(cid, VK_K_BUF, q->src, &se) != 0 ||
             vk_get_ent(cid, VK_K_BUF, q->dst, &dste) != 0 ||

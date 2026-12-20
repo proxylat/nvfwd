@@ -16,7 +16,7 @@
 #endif
 #define VK_ICD_MAGIC ((uintptr_t)0x01CDC0DEu)
 #define VK_WHOLE_SZ UINT64_MAX
-#define VK_CHUNK_MAX (16u * 1024u * 1024u)
+#define VK_CHUNK_MAX 0x01000000u
 
 #define VK_OK 0
 #define VK_ERR_HOST_MEM (-1)

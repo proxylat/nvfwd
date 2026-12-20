@@ -149,8 +149,9 @@ static const char *match_arg(int argc, char **argv, int *idx, const char *flag)
 {
     size_t flen = strlen(flag);
     const char *a = argv[*idx];
+    if (!a) return NULL;
     if (strcmp(a, flag) == 0) {
-        if (*idx + 1 >= argc) return NULL;
+        if (*idx + 1 >= argc || !argv[*idx + 1]) return NULL;
         (*idx)++;
         return argv[*idx];
     }
@@ -746,6 +747,7 @@ static void cfg_parse(int argc, char **argv)
 
     for (i = 1; i < argc; i++) {
         const char *val;
+        if (!argv[i]) continue;
         if (strcmp(argv[i], "--unsafe-ops") == 0 ||
             strcmp(argv[i], "--unsafe-ops=1") == 0) {
             g_cfg.unsafe_ops = 1;

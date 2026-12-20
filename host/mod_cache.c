@@ -127,7 +127,20 @@ static void mc_scan_toml_dir(int argc, char **argv)
         if (env && *env) path = env;
     }
     if (!path) path = "nvfwd.toml";
-    fp = fopen(path, "rb");
+    if (strstr(path, "..") != NULL) return;
+#ifdef _WIN32
+    {
+        char resolved[MAX_PATH];
+        if (!_fullpath(resolved, path, sizeof(resolved))) return;
+        fp = fopen(resolved, "rb");
+    }
+#else
+    {
+        char resolved[4096];
+        if (!realpath(path, resolved)) return;
+        fp = fopen(resolved, "rb");
+    }
+#endif
     if (!fp) return;
     while (fgets(line, sizeof(line), fp)) {
         char *p = line;
@@ -507,11 +520,11 @@ int mod_cache_load_blob(uint64_t fnv64, uint64_t size, void **out_buf)
         return 0;
     }
     fsz = _ftelli64(fp);
-    if (fsz <= 0 || (uint64_t)fsz != size || _fseeki64(fp, 0, SEEK_SET) != 0) {
+    if (fsz <= 0 || (uint64_t)fsz != size || size >= SIZE_MAX || _fseeki64(fp, 0, SEEK_SET) != 0) {
         fclose(fp);
         return 0;
     }
-    buf = (uint8_t *)malloc((size_t)size + 1);
+    buf = (uint8_t *)calloc(1, (size_t)size + 1);
     if (!buf) {
         fclose(fp);
         return 0;
@@ -522,7 +535,6 @@ int mod_cache_load_blob(uint64_t fnv64, uint64_t size, void **out_buf)
         free(buf);
         return 0;
     }
-    buf[(size_t)size] = 0;
     if (mod_fnv64(buf, size) != fnv64) {
         free(buf);
         return 0;

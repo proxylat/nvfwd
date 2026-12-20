@@ -1047,7 +1047,7 @@ static int rcall(SOCKET s, void *buf, uint32_t n)
 {
     uint32_t got = 0;
     while (got < n) {
-        int r = recv(s, (char *)buf + got, (int)(n - got), 0);
+        int r = (int)recv(s, (char *)buf + got, (int)(n - got), 0);
         if (r <= 0)
             return -1;
         got += (uint32_t)r;
@@ -3437,8 +3437,8 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
 #endif
             if (!g3tbl && p_cuGetExportTable) {
                 const void **t = NULL;
-                gm_cu_uuid_t gid = {{0xd4,0x08,0x20,0x55,0xbd,0xe6,0x70,0x4b,
-                                     0x8d,0x34,0xba,0x12,0x3c,0x66,0xe1,0xf2}};
+                gm_cu_uuid_t gid = {{(char)0xd4,0x08,0x20,0x55,(char)0xbd,(char)0xe6,0x70,0x4b,
+                                     (char)0x8d,0x34,(char)0xba,0x12,0x3c,0x66,(char)0xe1,(char)0xf2}};
                 if (p_cuGetExportTable((const void **)&t, &gid) == 0 && t) g3tbl = (uint64_t *)t;
             }
             if (g3tbl && g3tbl[0] >= 16 && g3tbl[1]) {
@@ -3475,8 +3475,8 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
         r.status = GM_ERR_NOT_SUPPORTED;
         if (!g3t && p_cuGetExportTable) {
             const void **t = NULL;
-            gm_cu_uuid_t gid = {{0xd4,0x08,0x20,0x55,0xbd,0xe6,0x70,0x4b,
-                                 0x8d,0x34,0xba,0x12,0x3c,0x66,0xe1,0xf2}};
+            gm_cu_uuid_t gid = {{(char)0xd4,0x08,0x20,0x55,(char)0xbd,(char)0xe6,0x70,0x4b,
+                                 (char)0x8d,0x34,(char)0xba,0x12,0x3c,0x66,(char)0xe1,(char)0xf2}};
             if (p_cuGetExportTable((const void **)&t, &gid) == 0 && t) g3t = (uint64_t *)t;
         }
         if (g3t && g3t[0] >= 16) {
@@ -3745,7 +3745,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                     }
                     if ((q->flags & 2) && n1 >= 0x40 + 64 * 8) {
                         for (int k = 52; k < 64; k++) {
-                            uint64_t z = 0; memcpy(H1 + 0x40 + k * 8, &z, 8); nzr++;
+                            uint64_t z = 0; memcpy(H1 + 0x40 + (size_t)k * 8u, &z, 8); nzr++;
                         }
                     }
                     int ntr = 0; long nzt = 0;
@@ -3753,7 +3753,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                         /* TRUNC: single-device table (peer-count discriminator
                          * for the 709 = TOO_MANY_PEERS lead). */
                         for (int k = 1; k < 64; k++) {
-                            uint64_t z = 0; memcpy(H1 + 0x40 + k * 8, &z, 8); ntr++;
+                            uint64_t z = 0; memcpy(H1 + 0x40 + (size_t)k * 8u, &z, 8); ntr++;
                         }
                     }
                     if (q->flags & 16) {
@@ -4385,12 +4385,12 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
         if (len >= sizeof(gm_req_native_guid_t)) {
             gm_req_native_guid_t *q = (gm_req_native_guid_t *)body;
             const unsigned char *g = body + sizeof(*q);
-            if (len >= sizeof(*q) + q->count * 16 && q->count <= 64) {
+            if (len >= sizeof(*q) + (size_t)q->count * 16u && q->count <= 64) {
                 uint32_t volatile i;
                 cnt = q->count;
                 for (i = 0; i < cnt; i++) {
                     const void *tbl0 = NULL; gm_cu_uuid_t id;
-                    memcpy(id.bytes, g + 16 * i, 16);
+                    memcpy(id.bytes, g + (size_t)i * 16u, 16);
                     out[i] = 0;
             #ifdef _WIN32
         if (!av_reg) { AddVectoredExceptionHandler(1, av_handler); av_reg = 1; }
@@ -6929,7 +6929,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
     return reply(c, op, &st, sizeof st, NULL, 0);
 }
 
-#define GM_D2H_PIN_SZ (2u * 1024u * 1024u)
+#define GM_D2H_PIN_SZ 0x00200000u
 static __thread void *tl_d2h_pin = NULL;
 static __thread int tl_d2h_is_pin = 0;
 
@@ -6999,7 +6999,7 @@ static int rx_read(SOCKET s, gm_rx_t *rx, void *dst, uint32_t n)
         } else
 #endif
         {
-            int got = recv(s, (char *)rx->buf, (int)GM_RX_BUF_SZ, 0);
+            int got = (int)recv(s, (char *)rx->buf, (int)GM_RX_BUF_SZ, 0);
             if (got <= 0)
                 return -1;
             rx->pos = 0;

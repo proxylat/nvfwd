@@ -38,7 +38,7 @@ typedef struct {
 #define GM_OP_LAUNCH_KERNELSTUB 7 /* stub: always GM_ERR_NOT_SUPPORTED */
 
 /* Upper bound on one inline transfer; caps a guest-controlled len before malloc. */
-#define GM_MAX_XFER_BYTES (64u * 1024u * 1024u)
+#define GM_MAX_XFER_BYTES 0x04000000u
 
 /* Framing: header.len = sizeof(req struct) + inline payload bytes
    (payload only for MEMCPY_H2D requests and MEMCPY_D2H responses).

@@ -174,7 +174,7 @@ static inline int lz4_mini_decompress(const uint8_t *src, int src_len,
         ip += 2;
         if (dist <= 0 || dist > op) return -1;
 
-        mlen = (tok & 0x0fu) + 4;
+        mlen = (int)(tok & 0x0fu) + 4;
         if ((tok & 0x0fu) == 15) {
             uint8_t s;
             do {

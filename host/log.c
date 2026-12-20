@@ -64,7 +64,7 @@ static int parse_lvl(const char *s, int *out)
     size_t i;
     if (!s || !*s) return -1;
     for (i = 0; i + 1 < sizeof(buf) && s[i]; i++)
-        buf[i] = (char)tolower((unsigned char)s[i]);
+        buf[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + ('a' - 'A')) : s[i];
     if (s[i] != '\0') return -1;
     buf[i] = '\0';
     if (strcmp(buf, "err") == 0 || strcmp(buf, "error") == 0) {
@@ -215,7 +215,7 @@ static char *log_strip_paths(const char *src, uint32_t n, uint32_t *out_n)
                    (src[i + 2] == '\\' || src[i + 2] == '/'));
         int unc = (i + 1 < n && src[i] == '\\' && src[i + 1] == '\\');
         if (drv || unc) {
-            memcpy(dst + o, "[path]", 6);
+            memcpy(dst + o, "[path]", 7);
             o += 6;
             while (i < n && src[i] != ' ' && src[i] != '\t' &&
                    src[i] != '\r' && src[i] != '\n' &&

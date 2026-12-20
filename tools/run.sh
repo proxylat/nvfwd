@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run any CUDA binary through the nvFwd shim: ./run.sh <cmd> [args...]
 # Server address from tools/nvfwd.conf (local, untracked) or env.
-set -eu
+set -euo pipefail
 D="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$D/build/libnvfwd.so" ] && [ -f "$D/build/libcudnn.so.9" ] || "$D/tools/build.sh"
 if [ -f "$D/tools/nvfwd.conf" ]; then source "$D/tools/nvfwd.conf"; fi
