@@ -472,6 +472,23 @@ void mod_cache_get_stats(gm_mod_cache_stat_t *out)
     LeaveCriticalSection(&g_mc_cs);
 }
 
+#ifndef _WIN32
+static int mc_open_dir(void)
+{
+    char cwd[4096];
+    char resolved[4096];
+    size_t clen;
+    if (!g_mc_dir[0] || strstr(g_mc_dir, "..") != NULL) return -1;
+    if (!getcwd(cwd, sizeof(cwd))) return -1;
+    if (!realpath(g_mc_dir, resolved)) return -1;
+    clen = strlen(cwd);
+    if (strncmp(resolved, cwd, clen) != 0 ||
+        (resolved[clen] != '\0' && resolved[clen] != '/'))
+        return -1;
+    return open(resolved, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+}
+#endif
+
 static int mc_is_hex16(const char *s)
 {
     int i;
@@ -553,7 +570,7 @@ void mod_cache_save_blob(uint64_t fnv64, uint64_t size, const void *buf)
         struct stat st;
         int dfd, fd;
         mc_ensure_dir();
-        dfd = open(g_mc_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        dfd = mc_open_dir();
         if (dfd < 0) return;
         if (fstatat(dfd, bname, &st, AT_SYMLINK_NOFOLLOW) == 0) {
             close(dfd);
@@ -608,7 +625,7 @@ int mod_cache_load_blob(uint64_t fnv64, uint64_t size, void **out_buf)
     }
 #else
     {
-        int dfd = open(g_mc_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int dfd = mc_open_dir();
         if (dfd >= 0) {
             int fd = openat(dfd, bname, O_RDONLY | O_NOFOLLOW);
             close(dfd);
