@@ -238,7 +238,7 @@ void mod_cache_init(int argc, char **argv)
         if (nslots > MC_HARD_MAX) nslots = MC_HARD_MAX;
         if (nslots > 0) {
             g_mc_max = nslots;
-            g_mc_slots = (mc_slot_t *)calloc(nslots, sizeof(mc_slot_t));
+            g_mc_slots = (mc_slot_t *)calloc(MC_HARD_MAX, sizeof(mc_slot_t));
             if (!g_mc_slots) g_mc_max = 0;
         }
     }
