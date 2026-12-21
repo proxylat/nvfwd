@@ -149,8 +149,9 @@ static const char *match_arg(int argc, char **argv, int *idx, const char *flag)
 {
     size_t flen = strlen(flag);
     const char *a = argv[*idx];
+    if (!a) return NULL;
     if (strcmp(a, flag) == 0) {
-        if (*idx + 1 >= argc) return NULL;
+        if (*idx + 1 >= argc || !argv[*idx + 1]) return NULL;
         (*idx)++;
         return argv[*idx];
     }
@@ -327,14 +328,16 @@ static int toml_apply_server(const char *k, const char *v)
         return 0;
     }
     if (strcmp(k, "bind") == 0) {
+        size_t n = strlen(v);
         if (!v[0]) { g_cfg.bind[0] = '\0'; return 0; }
-        if (strlen(v) >= sizeof g_cfg.bind) return -1;
-        snprintf(g_cfg.bind, sizeof g_cfg.bind, "%s", v);
+        if (n >= sizeof g_cfg.bind) return -1;
+        memcpy(g_cfg.bind, v, n + 1);
         return 0;
     }
     if (strcmp(k, "lan_ip") == 0) {
-        if (strlen(v) >= sizeof g_cfg.lan_ip) return -1;
-        snprintf(g_cfg.lan_ip, sizeof g_cfg.lan_ip, "%s", v);
+        size_t n = strlen(v);
+        if (n >= sizeof g_cfg.lan_ip) return -1;
+        memcpy(g_cfg.lan_ip, v, n + 1);
         return 0;
     }
     if (strcmp(k, "vsock") == 0) {
@@ -573,8 +576,9 @@ static int toml_apply_mask(const char *k, const char *v)
     if (strcmp(k, "mask_ids") == 0)
         return toml_parse_bool(v, &g_cfg.mask_ids);
     if (strcmp(k, "gpu_fakename") == 0) {
-        if (strlen(v) >= sizeof g_cfg.gpu_fakename) return -1;
-        snprintf(g_cfg.gpu_fakename, sizeof g_cfg.gpu_fakename, "%s", v);
+        size_t n = strlen(v);
+        if (n >= sizeof g_cfg.gpu_fakename) return -1;
+        memcpy(g_cfg.gpu_fakename, v, n + 1);
         return 0;
     }
     return 1;
@@ -746,6 +750,7 @@ static void cfg_parse(int argc, char **argv)
 
     for (i = 1; i < argc; i++) {
         const char *val;
+        if (!argv[i]) continue;
         if (strcmp(argv[i], "--unsafe-ops") == 0 ||
             strcmp(argv[i], "--unsafe-ops=1") == 0) {
             g_cfg.unsafe_ops = 1;

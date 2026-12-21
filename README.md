@@ -25,7 +25,7 @@
 1. **Host Daemon (`hostd.exe`):** Runs on the Windows host, dynamically loads the native `nvcuda.dll`, `nvml.dll`, `vulkan-1.dll`, `cudnn64_9.dll`, and `dxgi.dll` drivers, and multiplexes guest requests across one or more physical GPUs.
 2. **Guest Shims (`libnvfwd.so` / `nvcuda.dll`, `libcudnn.so.9` / `cudnn64_9.dll`, `libvulkan_nvfwd.so` / `nvfwd_vk.dll`):** Intercept CUDA Driver API, cuBLAS/cuBLASLt, cuDNN v9, Vulkan Compute, and NVML calls in userspace and forward them over TCP or VMCI (`vsock`).
 3. **Multi-GPU Partitioning (`[[partitions]]`):** Splits one or more GPUs across isolated ports with strict VRAM quotas, weighted time-slicing, and zero-on-alloc memory wiping.
-4. **Sandboxed Native LLM Runner (`[[llm]]`):** Launches and monitors native inference servers (`llama-server.exe`, etc.) on the host inside a Low-Integrity Windows token + Job Object with automatic `GGUF` / `SafeTensors` / `ONNX` partial-offload planning and thermal/VRAM circuit breakers.
+4. **Sandboxed Native LLM Runner (`[[llm]]`):** Launches and monitors native inference servers (`llama-server.exe` / `llama-server`) on the host inside a profileless Windows **AppContainer** (`CreateAppContainerToken`) or Low-Integrity token + Job Object (or Linux **`bwrap`** namespace jail / **Landlock** LSM) with automatic `GGUF` / `SafeTensors` / `ONNX` partial-offload planning and thermal/VRAM circuit breakers.
 
 I built it because GPU-PV only works on Hyper-V/HCS with version-locked Windows guest drivers, whereas VMware Workstation and Linux guests needed a driver-agnostic, quota-enforced way to share host GPUs.
 
@@ -35,7 +35,7 @@ I built it because GPU-PV only works on Hyper-V/HCS with version-locked Windows 
 - **Per-GPU scheduling and host responsiveness:** Each physical GPU has an independent scheduler queue (`g_sdevs[]`), weighted time-slicing (`slice_ms`, `idle_ms`), idle quota borrowing (`idle_borrow`), and automatic yielding (`host_yield_util`) when local host GPU usage rises.
 - **Driver-version independence:** Guest shims talk a fixed packed binary protocol (`proto/nvfwd.h`) rather than kernel WDDM escapes, so Linux and Windows guests do not need matching NVIDIA driver versions.
 - **Fail-closed quotas, pre-zeroed VRAM pool, and zero-on-alloc isolation:** Every client and partition enforces `max_alloc`, `max_total`, `max_ptx`, `max_grid`, `max_block`, rate limits (`max_ops_sec`), error circuit breakers (`max_consec_err`), optional peer IP allowlisting (`allow_ip`), and zeroing of newly allocated device/host memory. Freed buffers (`<= 16 MiB`, up to `64 MiB` total) are zeroed on free and reused from a host-side pool, alongside startup CUDA primary-context pre-warming.
-- **OS-sandboxed native LLM serving (`[[llm]]`):** Host-managed LLM servers run under a Low-Integrity (`S-1-16-4096`) or restricted token, `STARTUPINFOEXA` handle allowlist and process mitigation policies (DEP, SEHOP, ASLR, no remote/low-label image loads), allowlisted child environment (`env_pass`), Job Object UI/RAM/CPU caps, and a 3-trip crash/VRAM watchdog.
+- **OS-sandboxed native LLM serving (`[[llm]]`):** On Windows, host-managed LLM servers run under a profileless **AppContainer** (`CreateAppContainerToken` + `SeChangeNotifyPrivilege` — full read/write filesystem & registry hiding with zero `MpsSvc`/`ProfSvc` dependency) or Low-Integrity (`S-1-16-4096`) / restricted token, `STARTUPINFOEXA` handle allowlist and process mitigation policies (DEP, SEHOP, ASLR, no remote/low-label image loads), allowlisted child environment (`env_pass`), and Job Object UI/RAM/CPU caps. On Linux, they run inside a **`bwrap`** (PID/IPC/UTS/mount namespace) jail or kernel **Landlock** LSM + `prctl` + `rlimit` sandbox, all backed by a 3-trip crash/VRAM watchdog.
 - **Multi-format auto-offload planning (`ngl = "auto"`):** Inspects `.gguf`, `.safetensors`, and `.onnx` headers before launch to compute layer counts and fit the maximum GPU layers inside `vram_budget`, spilling remaining layers to system RAM.
 
 ```text
@@ -53,9 +53,10 @@ I built it because GPU-PV only works on Hyper-V/HCS with version-locked Windows 
 |         TCP / VMCI (vsock)              - Per-GPU sched + idle_borrow       |
 |                |                        - Pre-zeroed VRAM pool (<=64 MiB)   |
 |                +---------------------> 3. OS Sandbox ([[llm]] & hostd)      |
-|                                         - Low-Integrity token (S-1-16-4096) |
-|                                         - Job Object (RAM/CPU/UI/max_procs) |
-|                                         - STARTUPINFOEXA (DEP/SEHOP/ASLR)   |
+|                                         - Win: AppContainer (read/write hide) |
+|                                                or Low-Integrity (S-1-16-4096) |
+|                                         - Win: Job Object + STARTUPINFOEXA    |
+|                                         - Linux: bwrap jail / Landlock LSM    |
 |                                         - Zero-on-alloc / zero-on-free      |
 +-----------------------------------------------------------------------------+
 ```

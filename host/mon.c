@@ -123,7 +123,8 @@ static int mon_parse_u64(const char *s, uint64_t *out)
     v = strtoull(s, &end, 0);
     if (errno != 0 || end == s) return -1;
     if (*end) {
-        char c = (char)toupper((unsigned char)*end);
+        char c = *end;
+        if (c >= 'a' && c <= 'z') c = (char)(c - ('a' - 'A'));
         if (end[1] != '\0') return -1;
         if (c == 'K') mult = 1024ULL;
         else if (c == 'M') mult = 1024ULL * 1024ULL;
@@ -165,8 +166,9 @@ static const char *mon_arg(int argc, char **argv, int *idx, const char *flag)
 {
     size_t flen = strlen(flag);
     const char *a = argv[*idx];
+    if (!a) return NULL;
     if (strcmp(a, flag) == 0) {
-        if (*idx + 1 >= argc) return NULL;
+        if (*idx + 1 >= argc || !argv[*idx + 1]) return NULL;
         (*idx)++;
         return argv[*idx];
     }
@@ -532,7 +534,8 @@ static void mon_proc_name(uint32_t pid, char *out, size_t cap)
         if (*base) {
             for (i = 0; i + 1 < cap && base[i]; i++) {
                 unsigned char c = (unsigned char)base[i];
-                out[i] = (c >= 32 && c < 127) ? (char)c : '?';
+                if (c >= 32 && c < 127) out[i] = (char)c;
+                else out[i] = '?';
             }
             out[i] = '\0';
         }

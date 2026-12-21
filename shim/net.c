@@ -13,23 +13,13 @@ int net_call_stage = 0;
 unsigned long net_call_ms = 0;
 int net_call_wsa = 0;
 static int use_pipe = 0; // set once pipe transport succeeds; TCP fallback otherwise
+#ifdef _WIN32
 static int pipe_dead = 0; // set once the pipe is proven absent; skips 22k+ failed probes
+#endif
 static SOCKET nc_cached = INVALID_SOCKET;
 #define NC_POOL_CAP 1024
 static SOCKET nc_pool[NC_POOL_CAP];
 static int nc_pool_n = 0;
-
-static int sock_alive(SOCKET s) {  u_long nb = 1;
-  char pk = 0;
-  int pr, pe;
-  if (s == INVALID_SOCKET) return 0;
-  ioctlsocket(s, FIONBIO, &nb);
-  pr = recv(s, &pk, 1, MSG_PEEK);
-  pe = (pr == SOCKET_ERROR) ? WSAGetLastError() : 0;
-  nb = 0;
-  ioctlsocket(s, FIONBIO, &nb);
-  return pr > 0 || pe == WSAEWOULDBLOCK;
-}
 #include "../proto/nvfwd.h"
 
 #include <stdio.h>
@@ -154,7 +144,7 @@ const char *net_host(void) {
 
 static int send_all(SOCKET s, const void *b, uint32_t n) {  const char *p = (const char *)b;
   while (n > 0) {
-    int r = send(s, p, (int)n, 0);
+    int r = (int)send(s, p, (int)n, 0);
     if (r <= 0) return -1;
     p += r;
     n -= (uint32_t)r;
@@ -165,7 +155,7 @@ static int send_all(SOCKET s, const void *b, uint32_t n) {  const char *p = (con
 static int recv_all(SOCKET s, void *b, uint32_t n) {
   char *p = (char *)b;
   while (n > 0) {
-    int r = recv(s, p, (int)n, 0);
+    int r = (int)recv(s, p, (int)n, 0);
     if (r <= 0) return -1; // 0 = orderly shutdown
     p += r;
     n -= (uint32_t)r;
@@ -220,7 +210,7 @@ static SOCKET connect_sa(int fam, int type, int proto,
   FD_ZERO(&wf);
   FD_SET(s, &wf);
   tv.tv_sec = CONN_MS / 1000;
-  tv.tv_usec = (CONN_MS % 1000) * 1000;
+  tv.tv_usec = (long)(CONN_MS % 1000) * 1000L;
 #ifdef _WIN32
   if (select(0, NULL, &wf, NULL, &tv) <= 0 ||
       getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &elen) != 0 || err != 0) {
@@ -252,7 +242,7 @@ static SOCKET connect_hp(const char *host_ip, unsigned port_num) {
   WSADATA w;
   struct addrinfo hints;
   struct addrinfo *ai = NULL, *a;
-  char port[8];
+  char port[16];
   SOCKET s = INVALID_SOCKET;
 
   net_fail_stage = 0; net_fail_wsa = 0;

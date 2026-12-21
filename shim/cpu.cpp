@@ -32,9 +32,10 @@ static const char *gm_temp_path(const char *name, const char *fn) {
     r = GetEnvironmentVariableA(name, buf, sizeof bufs[0]);
     if (r > 0 && r < (DWORD)sizeof bufs[0]) return buf;
     tn = GetTempPathA(sizeof bufs[0], buf);
-    if (tn > 0 && tn + strlen(fn) + 1 <= sizeof bufs[0]) {
-        strcat(buf, fn);
-        return buf;
+    if (tn > 0 && tn < (DWORD)sizeof bufs[0]) {
+        int wn = snprintf(buf + tn, sizeof bufs[0] - tn, "%s", fn);
+        if (wn >= 0 && (size_t)wn < sizeof bufs[0] - tn)
+            return buf;
     }
     return fn;
 #else
@@ -436,9 +437,10 @@ int gm_cpu_luid(void *id, unsigned *mask) {
 }
 int gm_cpu_pci(char *id, int len) {
     const char *s = "0000:01:00.0";
+    int n;
     if (!id || len < (int)strlen(s) + 1) return GM_NOTSUP;
-    strcpy(id, s);
-    return 0;
+    n = snprintf(id, (size_t)len, "%s", s);
+    return (n >= 0 && n < len) ? 0 : GM_NOTSUP;
 }
 int gm_cpu_bypci(int *dev, const char *id) {
     if (!dev || !id) return GM_NOTSUP;
@@ -503,6 +505,7 @@ static volatile LONG g_blas_probed[2];
 static int g_blas_ver[2];
 static int g_blas_prop[2][3];
 
+#ifdef _WIN32
 static int ci_has_pfx(const char *s, const char *p) {
     for (; *p; s++, p++) {
         char a = *s, b = *p;
@@ -517,6 +520,7 @@ static int ci_has_sfx(const char *s, const char *x) {
     if (ls < lx) return 0;
     return ci_has_pfx(s + ls - lx, x);
 }
+#endif
 static const char *path_base(const char *p) {
     const char *s = p;
     for (; *p; p++)
@@ -858,7 +862,7 @@ static void run_rows(int M, int N, int K, gm_rmat A, const float *Bp,
 /* Full dispatch: any C strides. Returns 0 or 801. */
 static int gm_sgemm(int M, int N, int K, gm_rmat A, gm_rmat B, const float *Cp,
                     int Crs, int Ccs, float alpha, float beta) {
-    LARGE_INTEGER t0, t1, fr;
+    LARGE_INTEGER t0 = {}, t1, fr;
     int use_blas = 0, fma = 0, st = 0;
     float *Bp = NULL;
     if (M <= 0 || N <= 0) return 0;
@@ -1021,7 +1025,7 @@ static void gm_blas_watch(void) {
     void *cookie = NULL;
     if (InterlockedOr(&armed, 1)) return;
     ntdll = GetModuleHandleA("ntdll.dll");
-    reg = (gm_ldrreg_t)(ntdll ? GetProcAddress(ntdll, "LdrRegisterDllNotification") : NULL);
+    reg = (gm_ldrreg_t)(void *)(ntdll ? GetProcAddress(ntdll, "LdrRegisterDllNotification") : NULL);
     if (reg && reg(0, gm_dll_cb, NULL, &cookie) == 0) { (void)cookie; return; }
     /* shortcut: no Ldr API (Win7-); retain/alloc triggers remain. Upgrade: poll in gm_forward. */
 }
@@ -1171,13 +1175,6 @@ static int lt_destroy(const char *name, void *x) {
     f = (ltdel_t)lt_next(name);
     if (!f) return GM_NOTSUP;
     return f(x);
-}
-static void gm_blas_watch(void) {}
-static int hook_one(const char *mod, const char *name, void *dst) {
-    (void)mod;
-    (void)name;
-    (void)dst;
-    return 0;
 }
 #endif
 
@@ -2402,7 +2399,6 @@ static int cpu_cbSgemm(void *h, int ta, int tb, int m, int n, int k,
                              (unsigned long long)(uintptr_t)C,
                              ma.rs, ma.cs, mb.rs, mb.cs, 1, ldc, 1, ldc,
                              m, n, k, *alpha, *beta, NULL);
-        return st2;
     }
     return gm_sgemm(m, n, k, ma, mb, C, 1, ldc, *alpha, *beta);
 }
@@ -2545,6 +2541,7 @@ static int cpu_cbSgemmSB(void *h, int ta, int tb, int m, int n, int k,
     return cpu_cbGemmSB(h, ta, tb, m, n, k, alpha, A, 0, lda, sA, B, 0, ldb,
                         sB, beta, C, 0, ldc, sC, bc, 68, 0);
 }
+#ifndef _WIN32
 static int cpu_cbGemmBatchedEx(void *h, int ta, int tb, int m, int n, int k,
                                const void *alpha, const void *const Aarray[],
                                int At, int lda, const void *const Barray[],
@@ -2710,6 +2707,7 @@ static int cpu_cbStrsmBatched(void *h, int side, int uplo, int trans, int diag,
     free(hA); free(hB); free(abuf); free(bbuf);
     return st ? GM_NOTSUP : 0;
 }
+#endif
 
 /* ---- installer (idempotent, retries until modules present) ---- */
 void gm_cpu_hooks_try(void) {

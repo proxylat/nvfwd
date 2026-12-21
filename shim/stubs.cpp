@@ -32,10 +32,13 @@ static const char *gm_miss_log_path(void) {
     n = GetEnvironmentVariableA("GM_MISS_LOG", buf, sizeof buf);
     if (n == 0 || n >= (DWORD)sizeof buf) {
         DWORD tn = GetTempPathA(sizeof buf, buf);
-        if (tn > 0 && tn + sizeof("gm_miss.log") <= sizeof buf)
-            strcat(buf, "gm_miss.log");
-        else
-            strcpy(buf, "gm_miss.log");
+        if (tn > 0 && tn < (DWORD)sizeof buf) {
+            int wn = snprintf(buf + tn, sizeof buf - tn, "%s", "gm_miss.log");
+            if (wn < 0 || (size_t)wn >= sizeof buf - tn)
+                snprintf(buf, sizeof buf, "%s", "gm_miss.log");
+        } else {
+            snprintf(buf, sizeof buf, "%s", "gm_miss.log");
+        }
     }
     init = 1;
     return buf;
@@ -72,10 +75,13 @@ static int gm_verbose_on(void) {
         DWORD r = GetEnvironmentVariableA("GM_VERBOSE_PATH", vp, sizeof vp);
         if (r == 0 || r >= (DWORD)sizeof vp) {
             DWORD tn = GetTempPathA(sizeof vp, vp);
-            if (tn > 0 && tn + sizeof("gm_verbose") <= sizeof vp)
-                strcat(vp, "gm_verbose");
-            else
-                strcpy(vp, "gm_verbose");
+            if (tn > 0 && tn < (DWORD)sizeof vp) {
+                int wn = snprintf(vp + tn, sizeof vp - tn, "%s", "gm_verbose");
+                if (wn < 0 || (size_t)wn >= sizeof vp - tn)
+                    snprintf(vp, sizeof vp, "%s", "gm_verbose");
+            } else {
+                snprintf(vp, sizeof vp, "%s", "gm_verbose");
+            }
         }
         { DWORD a = GetFileAttributesA(vp);
           if (a != INVALID_FILE_ATTRIBUTES) gm_verbose_cached = 1; }
@@ -215,7 +221,8 @@ static int gm_cacheable(uint32_t op) {
 
 static void gm_cache_store(uint32_t op, const void *req, uint32_t req_bytes,
                            const void *payload, uint32_t plen, int st) {
-    unsigned i, slot;
+    unsigned i, slot = gm_cache_next % GM_CACHE_N;
+    int found = 0;
     if (st != 0 || !gm_cacheable(op) || req_bytes > GM_CACHE_REQ_MAX ||
         plen > GM_CACHE_RESP_MAX) return;
     if (req_bytes > 0 && !req) return;
@@ -224,21 +231,12 @@ static void gm_cache_store(uint32_t op, const void *req, uint32_t req_bytes,
         if (gm_cache[i].used && gm_cache[i].op == op &&
             gm_cache[i].rlen == req_bytes &&
             (req_bytes == 0 || memcmp(gm_cache[i].req, req, req_bytes) == 0)) {
-            gm_cache_drop_slot(i);
-            if (plen > 0) {
-                if (gm_cache_bytes + plen > GM_CACHE_BYTES_MAX) return;
-                gm_cache[i].payload = (uint8_t *)malloc(plen);
-                if (!gm_cache[i].payload) return;
-                memcpy(gm_cache[i].payload, payload, plen);
-                gm_cache[i].plen = plen;
-                gm_cache_bytes += plen;
-            }
-            gm_cache[i].used = 1;
-            gm_cache[i].status = st;
-            return;
+            slot = i;
+            found = 1;
+            break;
         }
     }
-    slot = gm_cache_next++ % GM_CACHE_N;
+    if (!found) gm_cache_next++;
     gm_cache_drop_slot(slot);
     if (plen > 0 && gm_cache_bytes + plen > GM_CACHE_BYTES_MAX) return;
     gm_cache[slot].used = 1;
@@ -259,26 +257,29 @@ static void gm_cache_store(uint32_t op, const void *req, uint32_t req_bytes,
 static int gm_cache_serve(uint32_t op, const void *req, uint32_t req_bytes,
                           void **resp, uint32_t *resp_len) {
     unsigned i;
+    int hit = -1;
     if (!gm_cacheable(op) || req_bytes > GM_CACHE_REQ_MAX) return -1;
     if (req_bytes > 0 && !req) return -1;
     for (i = 0; i < GM_CACHE_N; i++) {
         if (gm_cache[i].used && gm_cache[i].op == op &&
             gm_cache[i].rlen == req_bytes &&
             (req_bytes == 0 || memcmp(gm_cache[i].req, req, req_bytes) == 0)) {
-            if (resp_len) *resp_len = gm_cache[i].plen;
-            if (resp) {
-                *resp = NULL;
-                if (gm_cache[i].plen > 0) {
-                    *resp = malloc(gm_cache[i].plen);
-                    if (!*resp) { if (resp_len) *resp_len = 0; return -1; }
-                    memcpy(*resp, gm_cache[i].payload, gm_cache[i].plen);
-                }
-            }
-            gm_log("stale op=%u\n", op);
-            return gm_cache[i].status;
+            hit = (int)i;
+            break;
         }
     }
-    return -1;
+    if (hit < 0) return -1;
+    if (resp_len) *resp_len = gm_cache[hit].plen;
+    if (resp) {
+        *resp = NULL;
+        if (gm_cache[hit].plen > 0) {
+            *resp = malloc(gm_cache[hit].plen);
+            if (!*resp) { if (resp_len) *resp_len = 0; return -1; }
+            memcpy(*resp, gm_cache[hit].payload, gm_cache[hit].plen);
+        }
+    }
+    gm_log("stale op=%u\n", op);
+    return gm_cache[hit].status;
 }
 
 static void gm_down_note(uint32_t op) {
@@ -1607,7 +1608,8 @@ static void gm_lc_reg(uint64_t fake) {
  * Runs once at the first nocount (all loads done by then). Plant nothing. */
 static void gm_ksweep(void) {
     static int done = 0; int li;
-    if (done) return; done = 1;
+    if (done) return;
+    done = 1;
     gm_log("ksweep start libs=%d\n", gm_lc_all_n);
     for (li = 0; li < gm_lc_all_n; li++) {
         gm_req_lib_enum_kernels_t eq; void *er = NULL; uint32_t erl = 0;
@@ -1652,6 +1654,7 @@ static unsigned gm_ec_n = 0;
 #define GM_NC_N 8192
 static struct { uint64_t kern; char *name; } gm_nc[GM_NC_N];
 static unsigned gm_nc_n = 0;
+#ifndef _WIN32
 static int gm_ec_get(uint64_t lib, uint64_t **k, uint32_t *n) {
     unsigned i;
     for (i = 0; i < gm_ec_n; i++)
@@ -1672,6 +1675,7 @@ static const char *gm_nc_get(uint64_t kern) {
     for (i = 0; i < gm_nc_n; i++) if (gm_nc[i].kern == kern) return gm_nc[i].name;
     return NULL;
 }
+#endif
 static void gm_nc_put(uint64_t kern, const char *s, unsigned len) {
     char *c; unsigned i;
     if (!len || len > 4096) return;
@@ -2058,7 +2062,7 @@ static int gm_launch_ex(void *kern,
      * and AV'd inside IsBadReadPtr. Read exactly N params with driver
      * sizes (VirtualQuery-checked, never probed). */
     n = gm_launch_count(kern);
-    if (n < 0) { void *lret=__builtin_return_address(0); HMODULE lhm=NULL; unsigned long long lrva=0; if (GetModuleHandleExA(4,(LPCSTR)lret,&lhm)&&lhm) lrva=(unsigned long long)lret-(unsigned long long)lhm; { char lb[512]; int ll=snprintf(lb,sizeof lb,"launch_ex nocount kern=%llx rva=%llx params:",(unsigned long long)kern,lrva); unsigned av=gm_avail(params); for(i=0;i<8&&(unsigned)i*8<av;i++){unsigned long long v=0; memcpy(&v,(char*)params+i*8,8); ll+=snprintf(lb+ll,ll<(int)sizeof lb-20?sizeof lb-ll:0," %llx",v);} gm_log("%s\n",lb);} { char fb[512]; int fl=0,fi; unsigned long long kv=(unsigned long long)(uintptr_t)kern; fl=snprintf(fb,sizeof fb,"launch_ex fmem:"); for(fi=-4;fi<8;fi++){unsigned long long v=0; void *pa=(void*)(uintptr_t)(kv+fi*8); if(gm_avail(pa)>=8) memcpy(&v,pa,8); fl+=snprintf(fb+fl,fl<(int)sizeof fb-20?sizeof fb-fl:0," %llx",v);} gm_log("%s\n",fb); { unsigned long long d0=0,d1=0; void *p0=(void*)(uintptr_t)kv; if(gm_avail(p0)>=8){memcpy(&d0,p0,8); void *p1=(void*)(uintptr_t)d0; if(d0&&gm_avail(p1)>=8) memcpy(&d1,p1,8);} gm_log("launch_ex deref [f]=%llx [[f]]=%llx\n",d0,d1); } } gm_ksweep(); return 801; }
+    if (n < 0) { void *lret=__builtin_return_address(0); HMODULE lhm=NULL; unsigned long long lrva=0; if (GetModuleHandleExA(4,(LPCSTR)lret,&lhm)&&lhm) lrva=(unsigned long long)lret-(unsigned long long)lhm; { char lb[512]; int ll=snprintf(lb,sizeof lb,"launch_ex nocount kern=%llx rva=%llx params:",(unsigned long long)kern,lrva); unsigned av=gm_avail(params); for(i=0;i<8&&(unsigned)i*8<av;i++){unsigned long long v=0; memcpy(&v,(char*)params+i*8,8); if(ll>0&&ll<(int)sizeof lb-20){size_t r=sizeof lb-(size_t)ll; int w=snprintf(lb+ll,r," %llx",v); if(w>0) ll+=(w<(int)r?w:(int)r);}} gm_log("%s\n",lb);} { char fb[512]; int fl=0,fi; unsigned long long kv=(unsigned long long)(uintptr_t)kern; fl=snprintf(fb,sizeof fb,"launch_ex fmem:"); for(fi=-4;fi<8;fi++){unsigned long long v=0; void *pa=(void*)(uintptr_t)(kv+fi*8); if(gm_avail(pa)>=8) memcpy(&v,pa,8); if(fl>0&&fl<(int)sizeof fb-20){size_t r=sizeof fb-(size_t)fl; int w=snprintf(fb+fl,r," %llx",v); if(w>0) fl+=(w<(int)r?w:(int)r);}} gm_log("%s\n",fb); { unsigned long long d0=0,d1=0; void *p0=(void*)(uintptr_t)kv; if(gm_avail(p0)>=8){memcpy(&d0,p0,8); void *p1=(void*)(uintptr_t)d0; if(d0&&gm_avail(p1)>=8) memcpy(&d1,p1,8);} gm_log("launch_ex deref [f]=%llx [[f]]=%llx\n",d0,d1); } } gm_ksweep(); return 801; }
     if (gm_avail(params) < (unsigned)n * 8u) { gm_log("launch_ex shortarr n=%d avail=%u\n", n, gm_avail(params)); return 801; }
     for (i = 0; i < n; i++) {
         int sz = gm_param_size(kern, i);
@@ -2109,7 +2113,8 @@ static int gm_launch_ex(void *kern,
           if (e && gm_avail((void *)(uintptr_t)e) >= 8) {
               memcpy(&w, (void *)(uintptr_t)e, 8); rd = 1;
           }
-          ll += snprintf(lb + ll, sizeof lb - ll, " P%d=%llx->%llx%s", kk, e, w,
+          ll += snprintf(lb + ll, sizeof lb - ll, " P%d=%llx->%llx%s", kk,
+                         (unsigned long long)e, (unsigned long long)w,
                          (rd && gm_is_devfake(w)) ? "*" : "");
       }
       gm_log("%s\n", lb);
@@ -2124,7 +2129,8 @@ static int gm_launch_ex(void *kern,
               uint64_t v = 0;
               memcpy(&v, data + o2 + u, 8);
               if ((size_t)ll < sizeof lb) {
-                  int w = snprintf(lb + ll, sizeof lb - (size_t)ll, " %llx", v);
+                  int w = snprintf(lb + ll, sizeof lb - (size_t)ll, " %llx",
+                                   (unsigned long long)v);
                   if (w > 0) ll += ((size_t)w < sizeof lb - (size_t)ll) ? w : (int)(sizeof lb - 1 - (size_t)ll);
               }
               if ((u / 8) % 8 == 7) {
@@ -2368,7 +2374,8 @@ static int gm_cpu_ew_bin(void **params, unsigned npar) {
         } else {
         memcpy(&c, (void *)(uintptr_t)(p1 + 104), 8);
         { uint64_t dd[24] = {0}; unsigned da = gm_avail((void *)(uintptr_t)p1);
-          if (da > 192) da = 192; memcpy(dd, (void *)(uintptr_t)p1, da);
+          if (da > 192) da = 192;
+          memcpy(dd, (void *)(uintptr_t)p1, da);
           gm_log("cpured p1=%llx c=%llx w=%llx %llx %llx %llx %llx %llx %llx %llx\n",
               p1, c, dd[0], dd[1], dd[2], dd[3], dd[4], dd[5], dd[6], dd[7]);
           gm_log("cpured p1+8: %llx %llx %llx %llx %llx %llx %llx %llx\n",
@@ -2590,6 +2597,7 @@ static int gm_cpu_launch_probe(void *f,
         unsigned gx, unsigned gy, unsigned gz,
         unsigned bx, unsigned by, unsigned bz,
         void **params, void **extra) {
+    (void)gy; (void)gz; (void)by; (void)bz; (void)extra;
     static uint64_t seen[16];
     static int nseen = 0;
     unsigned av = gm_avail(params);
@@ -2619,35 +2627,6 @@ extern "C" __declspec(dllexport) int cuLaunchKernel(void *f,
     return gm_launch_ex(f, gx, gy, gz, bx, by, bz, shm, stream, params, extra);
 }
 
-static int dark_stub_1(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark1 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_2(unsigned long long *pctx, unsigned int dev) {
-    char m[96];
-    snprintf(m, sizeof m, "dark[2] pctx=%p dev=%u\n", (void *)pctx, dev);
-    gm_log(m);
-    if (!pctx) return 801;
-    gm_req_primary_ctx_retain_t req = {(int32_t)dev, 0};
-    void *resp = NULL; uint32_t resp_len = 0;
-    int st = gm_forward(GM_OP_PRIMARY_CTX_RETAIN, &req, sizeof(req),
-                        &resp, &resp_len);
-    if (st == 0 && resp && resp_len >= sizeof(gm_resp_primary_ctx_retain_t)) {
-        *pctx = ((gm_resp_primary_ctx_retain_t *)resp)->ctx;
-        gm_current_ctx = *pctx; /* slot2 retain path cudart uses; GetCurrent must see it */
-        snprintf(m, sizeof m, "dark[2] ctx=%llx\n", *pctx);
-        gm_log(m);
-    }
-    free(resp);
-    return st;
-}
-static int dark_stub_3(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark3 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_4(int dev, unsigned flags) { gm_req_primary_ctx_retain_t q; void *r = NULL; uint32_t n = 0; int st; gm_log("dark[4]\n"); memset(&q, 0, sizeof q); q.device = dev; q.flags = flags; st = gm_forward(GM_OP_PRIMARY_CTX_RETAIN, &q, sizeof q, &r, &n); free(r); return st; }
-static int dark_stub_5(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark5 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_6(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark6 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_7(void *a1) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; unsigned long long d0=0,d1=0,d2=0; if(a1) memcpy(&d0,a1,24); char sbuf[96]; sbuf[0]=0; if(d0>4096){ MEMORY_BASIC_INFORMATION mi; if(VirtualQuery((LPCVOID)(uintptr_t)d0,&mi,sizeof mi)&&mi.State==0x1000&&!(mi.Protect&0x100)&&((mi.Protect&0xFF)==0x02||(mi.Protect&0xFF)==0x04||(mi.Protect&0xFF)==0x08||(mi.Protect&0xFF)==0x20||(mi.Protect&0xFF)==0x40)){ unsigned long long off=(unsigned long long)(uintptr_t)d0-(unsigned long long)mi.BaseAddress; unsigned long long av=(unsigned long long)mi.RegionSize-off; unsigned n=av>95?95:(unsigned)av; if(n){ memcpy(sbuf,(const void*)(uintptr_t)d0,n); sbuf[n<96?n:95]=0; } } } if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark7 caller rva=0x%llx mod=%s arg=0x%llx\n",rva,mn,(unsigned long long)a1); gm_log("dark7 data %llx_%llx_%llx str=%s\n",d0,d1,d2,sbuf); return 0; }
-static int dark_stub_8(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark8 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_9(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark9 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_10(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark10 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_11(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark11 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
-static int dark_stub_12(void) { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("dark12 caller rva=0x%llx mod=%s\n",rva,mn); return 0; }
 /* cudart-iface 6bd5fb6c: slots real-forwarded (fixes 103) */
 static int cud_slot1(void *p1, void *p2);
 static int cud_slot2(void *p1, void *p2);
@@ -2676,7 +2655,6 @@ static const void *cudart_iface[13] = { (const void *)104,
     (const void *)cud_slot10,
     (const void *)cud_slot11,
     (const void *)cud_slot12 };
-static int dark_unimpl(void) { gm_log("dark unimpl called\n"); return 801; }
 static int gm_slot_fwd(unsigned slot, void *p1, void *p2);
 static unsigned gm_avail(const void *p);
 static int g_last_slot_ret = 0;
@@ -2692,7 +2670,6 @@ static int dt_tools_s0(void *a, void *b) {
     gm_log("dt_tools_s0 rs=%d\n", g_last_slot_ret);
     return g_last_slot_ret;
 }
-static int dt_tools_s1(void *a, void *b) { (void)a; (void)b; gm_log("dt_tools_s1 801\n"); return 801; }
 static int dt_tools_s2(void *a, void *b) { gm_log("dt_tools_s2 801 a=%llx b=%llx\n", (unsigned long long)a, (unsigned long long)b); gm_dump("s2-a", a); gm_dump("s2-b", b); return 801; }
 static int dt_tools_s3(void *a, void *b) {
     /* Mapped-a (struct-p1) shapes are native-safe (probed st=0, p1
@@ -2734,13 +2711,6 @@ static int dt_tools_s4(void *a, void *b) {
     gm_slot_fwd(4, a, b);
     return g_last_slot_ret;
 }
-static int dt_tools_s5(void *a, void *b) { gm_log("dt_tools_s5 801 a=%llx b=%llx\n", (unsigned long long)a, (unsigned long long)b); gm_dump("s5-a", a); gm_dump("s5-b", b); return 801; }
-static int dt_ttls_s0(void *a, void *b) { (void)a; (void)b; gm_log("dt_ttls_s0 801\n"); return 801; }
-static int dt_ttls_s1(void *a, void *b) { (void)a; (void)b; gm_log("dt_ttls_s1 801\n"); return 801; }
-static int dt_ttls_s2(void *a, void *b) { (void)a; (void)b; gm_log("dt_ttls_s2 801\n"); return 801; }
-static int dt_cls_s0(void *a, void *b) { (void)a; (void)b; gm_log("dt_cls_s0 801\n"); return 801; }
-static int dt_cls_s1(void *a, void *b) { (void)a; (void)b; gm_log("dt_cls_s1 801\n"); return 801; }
-static int dt_cls_s2(void *a, void *b) { (void)a; (void)b; gm_log("dt_cls_s2 801\n"); return 801; }
 static int dt_devext_s0(void *a, void *b) { (void)a; (void)b; gm_log("dt_devext_s0 801\n"); return 801; }
 static int dt_devext_s1(void *a, void *b) { (void)a; (void)b; gm_log("dt_devext_s1 801\n"); return 801; }
 static int dt_devext_s2(void *a, void *b) { (void)a; (void)b; gm_log("dt_devext_s2 801\n"); return 801; }
@@ -2766,30 +2736,6 @@ static int dt_devext_s21(void *a, void *b) { (void)a; (void)b; gm_log("dt_devext
 static int dt_devext_s22(void *a, void *b) { (void)a; (void)b; gm_log("dt_devext_s22 801\n"); return 801; }
 static int dt_devext_s23(void *a, void *b) { (void)a; (void)b; gm_log("dt_devext_s23 801\n"); return 801; }
 static int dt_devext_s24(void *a, void *b) { (void)a; (void)b; gm_log("dt_devext_s24 801\n"); return 801; }
-static void gm_get_unknown_buffer(void **ptr, unsigned long long *size) {
-    static unsigned char buf[4096];
-    if (!gm_cap_should_slot()) {
-        if (ptr) *ptr = NULL;
-        if (size) *size = 0;
-        return;
-    }
-    gm_req_tools_buffer_t req = {0};
-    req.max_bytes = sizeof buf;
-    void *resp = NULL; uint32_t resp_len = 0;
-    int st = gm_forward(GM_OP_TOOLS_BUFFER, &req, sizeof(req), &resp, &resp_len);
-    uint32_t n = 0;
-    if (st == 0 && resp && resp_len >= sizeof(gm_resp_tools_buffer_t)) {
-        n = ((gm_resp_tools_buffer_t *)resp)->n;
-        if (n > sizeof buf) n = sizeof buf;
-        if (n > resp_len - sizeof(gm_resp_tools_buffer_t))
-            n = resp_len - sizeof(gm_resp_tools_buffer_t);
-        memcpy(buf, (uint8_t *)resp + sizeof(gm_resp_tools_buffer_t), n);
-    }
-    free(resp);
-    gm_log("tools buffer mirror n=%u\n", n);
-    if (ptr) *ptr = n ? buf : NULL; // mirror the real driver: empty means NULL
-    if (size) *size = n;
-}
 static int g_gate2_calls = 0, g_gate3_calls = 0;
 static const unsigned char a094_guid[16] =
     {0xa0,0x94,0x79,0x8c,0x2e,0x74,0x2e,0x74,0x93,0xf2,0x08,0x00,0x20,0x0c,0x0a,0x66};
@@ -2990,6 +2936,7 @@ static unsigned char g1_guid_save[16] = {0}, g2_guid_save[16] = {0}, g4_guid_sav
 static int g1_guid_saved = 0, g2_guid_saved = 0, g4_guid_saved = 0, g5_guid_saved = 0;
 static int gm_slot_fwd_g(const unsigned char *guid, unsigned slot,
                          void *p1, void *p2, int strict) {
+    (void)strict;
     gm_log("fwde g=%02x slot=%u p1=%llx p2=%llx\n", guid[0], slot, (unsigned long long)p1, (unsigned long long)p2);
     /* slot1 (g1/g2 init): host honestly returns 400
      * (CUDA_ERROR_INVALID_HANDLE) on guest-meaningless inputs and
@@ -3201,9 +3148,10 @@ static int gm_slot_fwd_g(const unsigned char *guid, unsigned slot,
                               memcpy(full + off, pr->data, want); got += want; free(pr);
                           }
                           if (ok && got == (size_t)sz) {
-                              void *old = gm_avail(p1) >= 8 ? *(void **)p1 : NULL;
                               if (gm_writable(p1)) *(void **)p1 = full;
                               { int n2 = 0, n2c = 0; uint64_t *t = (uint64_t *)full;
+                                uint8_t *slab = (uint8_t *)malloc(128 * 64);
+                                unsigned slab_used = 0;
                                 for (int i = 0; i < 128 && (size_t)i * 8 < (size_t)sz; i++) {
                                     uint64_t v = t[i]; if (!v) continue;
                                     int gavail = gm_avail((void *)(uintptr_t)v) >= 64;
@@ -3214,12 +3162,16 @@ static int gm_slot_fwd_g(const unsigned char *guid, unsigned slot,
                                     int hok = (st2 == 0 && rrr && rrl >= sizeof(*rrr) && rrr->status == 0 && rrr->len >= 64);
                                     if (!hok) { if (rr) free(rr); continue; }
                                     if (!gavail) {
-                                        void *g2 = malloc(64); if (!g2) { free(rr); break; }
+                                        if (!slab || slab_used >= 128) { free(rr); break; }
+                                        void *g2 = slab + (size_t)slab_used * 64;
+                                        slab_used++;
                                         memcpy(g2, rrr->data, 64); t[i] = (uint64_t)(uintptr_t)g2; n2++;
                                         if (n2 <= 10) gm_log("recmirror slot2 [%d] %llx -> %llx\n", i, v, (uint64_t)(uintptr_t)g2);
                                     } else {
                                         if (gm_avail((void *)(uintptr_t)v) >= 64 && memcmp((void *)(uintptr_t)v, rrr->data, 64) != 0) {
-                                            void *g2 = malloc(64); if (!g2) { free(rr); break; }
+                                            if (!slab || slab_used >= 128) { free(rr); break; }
+                                            void *g2 = slab + (size_t)slab_used * 64;
+                                            slab_used++;
                                             memcpy(g2, rrr->data, 64); t[i] = (uint64_t)(uintptr_t)g2; n2c++;
                                             if (n2c <= 10) gm_log("recmirror-coll slot2 [%d] %llx differs, remapped\n", i, v);
                                         }
@@ -3227,9 +3179,9 @@ static int gm_slot_fwd_g(const unsigned char *guid, unsigned slot,
                                     if (rr) free(rr);
                                     if (n2 + n2c >= 128) break;
                                 }
+                                if (slab_used == 0) free(slab);
                                 gm_log("recmirror slot2 done n2=%d n2c=%d\n", n2, n2c); }
                               gm_log("a094s2 fullmirror hptr=%llx sz=%llu\n", v1, sz);
-                              /* old is torch-owned (or a previous mirror); never free it */
                           } else { free(full); }
                       }
                   }
@@ -3275,7 +3227,8 @@ static int gm_slot_fwd_e1(const unsigned char *guid, unsigned slot, void *p1, vo
         memcpy(&e1a, (char *)p1 + 8, 8);
         if (e1a) { unsigned av = gm_avail((void *)(uintptr_t)e1a);
             if (av >= 8) { e1n = av >= 64 ? 64 : av; memcpy(e1b, (void *)(uintptr_t)e1a, e1n);
-                if (e1n < 64) memset(e1b + e1n, 0, 64 - e1n); q._pad |= 4;
+                if (e1n < 64) memset(e1b + e1n, 0, 64 - e1n);
+                q._pad |= 4;
                 { static int e1h = 0; if (!e1h && e1n == 64) { e1h = 1;
                   unsigned long long *eh = (unsigned long long *)e1b;
                   gm_log("s7e1in %llx %llx %llx %llx %llx %llx %llx %llx\n",
@@ -3578,8 +3531,6 @@ static int cud_slot7(void *p1, void *p2) {
      * cudart state the host fn left untouched - keep, do not wipe. */
     gm_log("s7fb rs=%d ok=%d\n", ok ? g_last_slot_ret : -1, ok);
     return 0;
-    gm_log("cudslot7 NOFWD\\n");
-    return 0;
 }
 static int cud_slot8(void *p1, void *p2) {
     int ok; g_dump_buffers = 1;
@@ -3646,6 +3597,7 @@ static int cud_slot12(void *p1, void *p2) {
     gm_log("cudslot12 NOFWD\\n");
     return 0;
 }
+#ifdef _WIN32
 static void gm_probe_hostmem(unsigned long long addr, unsigned tag) {
     /* Zero-behavior-change diagnostic: dump 64B at a HOST address via the
      * AV-guarded READMEM op (-100 if unmapped/device, no host crash). */
@@ -3659,6 +3611,7 @@ static void gm_probe_hostmem(unsigned long long addr, unsigned tag) {
     } else gm_log("hmprobe tag=%u fail st=%d\n", tag, (r && rl >= 4) ? ((int*)r)[0] : -9999);
     free(r);
 }
+#endif
 static int a094_slot2(void *p1, void *p2) {
     gm_log("a094s2 v2 p1=%llx p2=%llx\n", (unsigned long long)p1, (unsigned long long)p2);
     { void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) rva=(unsigned long long)ret-(unsigned long long)hm; gm_log("a094s2 caller rva=%llx\n", rva); }
@@ -3780,12 +3733,6 @@ static const void *tools_iface[7] = { (const void *)56,
     (const void *)dt_tools_s2, (const void *)dt_tools_s3,
     (const void *)dt_tools_s4,
     (const void *)a094_slot6 };
-static const void *tools_tls_iface[4] = { (const void *)32,
-    (const void *)dt_ttls_s0, (const void *)dt_ttls_s1,
-    (const void *)dt_ttls_s2 };
-static const void *cls_iface[4] = { (const void *)32,
-    (const void *)dt_cls_s0, (const void *)dt_cls_s1,
-    (const void *)dt_cls_s2 };
 static const void *devext_iface[26] = { (const void *)208,
     (const void *)dt_devext_s0,
     (const void *)dt_devext_s1,
@@ -3829,42 +3776,6 @@ static const void *g1_iface[3] = { (const void *)24,
 /* g2 c693336e: array-of-pointers (NATIVE_GUID tbl0[0]=host ptr, not a
  * size). Real slot N lives at tbl[N]; server >=2.31 indexes tbl[slot]
  * for g2 (other tables: tbl[slot+1]). Forward direct slots. */
-static int gm_mslot2_fwd(const unsigned char *guid, unsigned slot,
-                         void *p1, void *p2, int strict) {
-    if (!gm_cap_should_slot()) return 0;
-    unsigned a1 = p1 ? gm_avail(p1) : 0, a2 = p2 ? gm_avail(p2) : 0;
-    uint32_t n1 = a1 > GM_SLOT_BIG_MAX ? GM_SLOT_BIG_MAX : a1;
-    uint32_t n2 = a2 > GM_SLOT_BIG_MAX ? GM_SLOT_BIG_MAX : a2;
-    unsigned long long v1 = (unsigned long long)(uintptr_t)p1, v2 = (unsigned long long)(uintptr_t)p2;
-    if (p1 && a1 == 0) n1 = 8;
-    if (p2 && a2 == 0) n2 = 8;
-    uint32_t ql = (uint32_t)(sizeof(gm_req_mslot2_t) + n1 + n2);
-    uint8_t *q = (uint8_t *)malloc(ql);
-    gm_resp_mslot2_t *r = NULL; uint32_t rl = 0;
-    if (!q) return 0;
-    gm_req_mslot2_t *mq = (gm_req_mslot2_t *)q;
-    memcpy(mq->guid, guid, 16); mq->slot = slot; mq->n1 = n1; mq->n2 = n2;
-    mq->flags = 1; mq->gbase1 = (uint64_t)(uintptr_t)p1; mq->gbase2 = (uint64_t)(uintptr_t)p2;
-    if (n1) { if (p1 && a1 > 0) memcpy(q + sizeof(*mq), p1, n1); else memcpy(q + sizeof(*mq), &v1, 8); }
-    if (n2) { if (p2 && a2 > 0) memcpy(q + sizeof(*mq) + n1, p2, n2); else memcpy(q + sizeof(*mq) + n1, &v2, 8); }
-    int st = gm_forward(GM_OP_MSLOT2, q, ql, (void **)&r, &rl);
-    free(q);
-    gm_log("mslot2 fwd slot=%u n1=%u n2=%u st=%d rl=%u rs=%d\n", slot, n1, n2, st, rl, (r && rl >= 4) ? ((int *)r)[0] : -9999);
-    if (st != 0 || !r || rl < sizeof(*r)) { if (r) free(r); return 0; }
-    if (r->status == GM_ERR_UNKNOWN_OP || r->status == 801) { free(r); return 0; }
-    g_last_slot_ret = r->status;
-    uint32_t rn1 = r->n1, rn2 = r->n2;
-    (void)strict;
-    if (rl >= sizeof(*r) + rn1 + rn2 && rn1 == n1 && rn2 == n2) {
-        unsigned char *out = (unsigned char *)(r + 1);
-        unsigned w1 = p1 ? gm_avail(p1) : 0, w2 = p2 ? gm_avail(p2) : 0;
-        if (r->status != -100) {
-            if (w1 > 0 && gm_writable(p1)) { unsigned n = w1 < n1 ? w1 : n1; for (unsigned i = 0; i < n; i++) if (((unsigned char *)p1)[i] != out[i]) ((unsigned char *)p1)[i] = out[i]; }
-            if (w2 > 0 && gm_writable(p2)) { unsigned n = w2 < n2 ? w2 : n2; for (unsigned i = 0; i < n; i++) if (((unsigned char *)p2)[i] != out[n1 + i]) ((unsigned char *)p2)[i] = out[n1 + i]; }
-        }
-    }
-    free(r); return 1;
-}
 static int g2_slot0(void *p1, void *p2) {
     { unsigned long long v = 0; int ok = 0; if (p1 && gm_avail(p1) >= 8) { memcpy(&v, p1, 8); ok = 1; } void *ret=__builtin_return_address(0); HMODULE hm=NULL; unsigned long long rva=0; char mn[64]; mn[0]=0; if (GetModuleHandleExA(4,(LPCSTR)ret,&hm)&&hm) { rva=(unsigned long long)ret-(unsigned long long)hm; GetModuleFileNameA(hm,mn,sizeof mn); } gm_log("g2s0 p1=%llx v=%llx ok=%d caller rva=%llx mod=%s p2=%llx\n", (unsigned long long)p1, v, ok, rva, mn, (unsigned long long)p2); }
     /* E12: direct slot 0 (server >=2.31 indexes tbl[slot] for g2).
@@ -4139,7 +4050,7 @@ static int gm_push_on_miss(const char *sym, uint64_t key) {
     return gm_pbl_push(bi) == 0;
 }
 /* Post-801 heal: push-on-miss, then ONE more find (not the 5x retry).
- * Returns the find status; *resp/*resp_len hold the reply (caller frees).
+ * Returns the find status; *resp / *resp_len hold the reply (caller frees).
  * Returns 801 with *resp NULL when no push happened. */
 static int gm_kfind_heal(const gm_req_lib_find_kernel_t *req, uint64_t key,
                          void **resp, uint32_t *resp_len) {
@@ -4167,7 +4078,8 @@ static int gm_kfind_heal(const gm_req_lib_find_kernel_t *req, uint64_t key,
 static int gm_kfind_heal(const gm_req_lib_find_kernel_t *req, uint64_t key,
                          void **resp, uint32_t *resp_len) {
     (void)req; (void)key;
-    if (resp) *resp = NULL; if (resp_len) *resp_len = 0;
+    if (resp) *resp = NULL;
+    if (resp_len) *resp_len = 0;
     return 801;
 }
 #endif
@@ -4607,9 +4519,9 @@ static int g2_slot1(void *p1, void *p2, void *p3, void *p4) {
                         if (a < 64) continue;
                         nq = a >= 128 ? 16 : (int)(a / 8);
                         for (k = 0; k < nq; k++) memcpy(&w[k], t + k * 8, 8);
-                        ll = snprintf(lb, sizeof lb, "g2s1deep f%u q=%llx a=%u:", i, q, a);
+                        ll = snprintf(lb, sizeof lb, "g2s1deep f%u q=%llx a=%u:", i, (unsigned long long)q, a);
                         for (k = 0; k < nq && ll < (int)sizeof lb - 20; k++)
-                            ll += snprintf(lb + ll, sizeof lb - ll, " %llx", w[k]);
+                            ll += snprintf(lb + ll, sizeof lb - ll, " %llx", (unsigned long long)w[k]);
                         gm_log("%s\n", lb);
                         sl = a > 512 ? 512 : a;
                         { unsigned s = 0, run = 0, nr = 0; char rs[64];
@@ -4678,7 +4590,7 @@ static int g2_slot1(void *p1, void *p2, void *p3, void *p4) {
                             for (k = 0; k < 8; k++) memcpy(&w[k], t + k * 8, 8);
                             ll = snprintf(lb, sizeof lb, "g2s1arr +%04x:", off);
                             for (k = 0; k < 8 && ll < (int)sizeof lb - 20; k++)
-                                ll += snprintf(lb + ll, sizeof lb - ll, " %llx", w[k]);
+                                ll += snprintf(lb + ll, sizeof lb - ll, " %llx", (unsigned long long)w[k]);
                             gm_log("%s\n", lb);
                         }
                     }
@@ -4707,7 +4619,7 @@ static int g2_slot1(void *p1, void *p2, void *p3, void *p4) {
                         if (key && gm_avail((void *)(uintptr_t)key) >= 16) {
                             unsigned char fb[16]; int fi; char fl[64]; int fll;
                             memcpy(fb, (void *)(uintptr_t)key, 16);
-                            fll = snprintf(fl, sizeof fl, "g2s1 fndump rva=%llx:", krva);
+                            fll = snprintf(fl, sizeof fl, "g2s1 fndump rva=%llx:", (unsigned long long)krva);
                             for (fi = 0; fi < 16 && fll < (int)sizeof fl - 4; fi++)
                                 fll += snprintf(fl + fll, sizeof fl - fll, " %02x", fb[fi]);
                             gm_log("%s\n", fl);
@@ -5026,26 +4938,33 @@ static int g2_slot1(void *p1, void *p2, void *p3, void *p4) {
           }
           /* V40PROBE (Lt only): 1 synthetic kfam; merge2 inserts to Owner+0x60. */
           if (B && lhm == ltmod) {
-              uint64_t heap = 0; char *P = 0, *K0 = 0, *D = 0;
+              uint64_t heap = 0; char *P = 0, *K0 = 0;
               uint64_t *Dn = 0, *Db = 0, *vn = 0, *vb = 0;
               static const char ks[] = "gm-k0";
               if (gm_avail((char *)ltmod + 0x11378470) >= 8) memcpy(&heap, (char *)ltmod + 0x11378470, 8);
               P = (char *)calloc(1, 0x68);
               { static const uint64_t KK[] = {0, 1, 0xa, 0xb, 0xc, 0xd, 0xe, 0x10, 0x14, 0x37, 0x39, 0x405};
                 char *pk = 0, *pd = 0; unsigned ki;
-                for (ki = 0; ki < 12; ki++) {
-                    char *Kx = (char *)calloc(1, 0x58), *Dx = (char *)calloc(1, 0x50);
-                    uint64_t *Nx = (uint64_t *)calloc(1, 0x20);
-                    if (!Kx || !Dx || !Nx) { free(Kx); free(Dx); free(Nx); break; }
-                    *(uint64_t *)Kx = KK[ki]; *(uint64_t *)(Kx + 0x10) = (uint64_t)ks;
-                    *(uint32_t *)(Kx + 0x18) = 1; *(uint64_t *)(Kx + 0x50) = (uint64_t)pk; pk = Kx;
-                    *(uint32_t *)Dx = 1; *(uint64_t *)(Dx + 8) = KK[ki];
-                    *(uint32_t *)(Dx + 0x10) = 1; *(uint64_t *)(Dx + 0x18) = (uint64_t)ks;
-                    *(uint64_t *)(Dx + 0x20) = KK[ki];
-                    Nx[0] = (uint64_t)pd; Nx[1] = KK[ki]; Nx[2] = (uint64_t)Dx;
-                    *(uint32_t *)(Nx + 3) = gm_fnv1a32(KK[ki]); pd = (char *)Nx;
+                char *Kx_all = (char *)calloc(12, 0x58);
+                char *Dx_all = (char *)calloc(12, 0x50);
+                uint64_t *Nx_all = (uint64_t *)calloc(12, 0x20);
+                if (Kx_all && Dx_all && Nx_all) {
+                    for (ki = 0; ki < 12; ki++) {
+                        char *Kx = Kx_all + ki * 0x58;
+                        char *Dx = Dx_all + ki * 0x50;
+                        uint64_t *Nx = Nx_all + ki * (0x20 / sizeof(uint64_t));
+                        *(uint64_t *)Kx = KK[ki]; *(uint64_t *)(Kx + 0x10) = (uint64_t)ks;
+                        *(uint32_t *)(Kx + 0x18) = 1; *(uint64_t *)(Kx + 0x50) = (uint64_t)pk; pk = Kx;
+                        *(uint32_t *)Dx = 1; *(uint64_t *)(Dx + 8) = KK[ki];
+                        *(uint32_t *)(Dx + 0x10) = 1; *(uint64_t *)(Dx + 0x18) = (uint64_t)ks;
+                        *(uint64_t *)(Dx + 0x20) = KK[ki];
+                        Nx[0] = (uint64_t)pd; Nx[1] = KK[ki]; Nx[2] = (uint64_t)Dx;
+                        *(uint32_t *)(Nx + 3) = gm_fnv1a32(KK[ki]); pd = (char *)Nx;
+                    }
+                } else {
+                    free(Kx_all); free(Dx_all); free(Nx_all);
                 }
-                K0 = pk; D = 0; Dn = (uint64_t *)pd;
+                K0 = pk; Dn = (uint64_t *)pd;
                 if (P) *(uint64_t *)(P + 0x50) = (uint64_t)K0; }
               if (P && K0 && Dn && heap) {
                   typedef void *(*ltm_t)(uint64_t);
@@ -5342,7 +5261,8 @@ static void gm_patch_cudart_103(void *modbase) {
     static const unsigned char nop6[6] = {0x90,0x90,0x90,0x90,0x90,0x90};
     long ps;
     uintptr_t a, e;
-    if (done) return; done = 1;
+    if (done) return;
+    done = 1;
     if (!modbase) return;
     /* Build 12.6 shape: 6-byte jne at a fixed offset (torch 2.14.1+cu126). */
     p = (unsigned char *)modbase + 0x3a612;
@@ -5891,6 +5811,7 @@ extern "C" __declspec(dllexport) int cudaMemcpy2DAsync(void *dst, size_t dpitch,
 }
 #endif
 extern "C" __declspec(dllexport) int cudaFuncSetAttribute(const void *func, int attrib, int value) {
+    (void)attrib; (void)value;
     /* cudart's own implementation resolves the stub through its registration
      * table, which our fake module handles never satisfy -> 98. The attribute
      * only widens launch limits on the host, so accept it once the kernel is
@@ -6119,6 +6040,7 @@ extern "C" __declspec(dllexport) int cuCtxDestroy_v2(...) {
   return 0;
 }
 extern "C" __declspec(dllexport) int cuCtxGetApiVersion(void *ctx, unsigned *v) {
+    (void)ctx;
     if (gm_cpu_on()) return gm_cpu_apiver(v);
     if (v) *v = 3020;
     return 0;
@@ -6271,42 +6193,49 @@ extern "C" __declspec(dllexport) int cuMemGetAllocationPropertiesFromHandle(...)
   return 0;
 }
 extern "C" __declspec(dllexport) int cuDeviceGetMemPool(void **pool, int dev) {
+    (void)dev;
     if (gm_cpu_on()) return gm_cpu_fake(pool);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuDeviceGetMemPool\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuDeviceSetMemPool(void *pool, int dev) {
+    (void)pool; (void)dev;
     if (gm_cpu_on()) return 0;
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuDeviceSetMemPool\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuMemPoolCreate(void **pool, const void *props) {
+    (void)props;
     if (gm_cpu_on()) return gm_cpu_fake(pool);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuMemPoolCreate\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuMemPoolDestroy(void *pool) {
+    (void)pool;
     if (gm_cpu_on()) return 0;
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuMemPoolDestroy\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuMemPoolTrimTo(void *pool, size_t n) {
+    (void)pool; (void)n;
     if (gm_cpu_on()) return 0;
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuMemPoolTrimTo\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuMemPoolSetAttribute(void *pool, int attr, void *v) {
+    (void)pool; (void)attr; (void)v;
     if (gm_cpu_on()) return 0;
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuMemPoolSetAttribute\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuMemPoolGetAttribute(void *pool, int attr, void *v) {
+    (void)pool; (void)attr;
     if (gm_cpu_on()) return gm_cpu_pool_get(v);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuMemPoolGetAttribute\n", lf); fclose(lf); }
@@ -6430,7 +6359,6 @@ extern "C" __declspec(dllexport) int cuStreamCreateWithPriority(void **s, unsign
  * old server (no ops 77-79) surface as 801 and callers fall back to sync. */
 static int gm_stream_wait(void *stream, void *event, unsigned flags) {
     gm_req_stream_wait_event_t req;
-    void *resp = NULL; uint32_t resp_len = 0;
     int st;
     memset(&req, 0, sizeof req);
     req.stream = gm_norm_stream(stream);
@@ -6488,12 +6416,14 @@ extern "C" __declspec(dllexport) int cuEventQuery(void *hEvent) {
     return gm_event_query(hEvent);
 }
 extern "C" __declspec(dllexport) int cuEventElapsedTime(float *ms, void *s, void *e) {
+    (void)s; (void)e;
     if (gm_cpu_on()) return gm_cpu_evt_ms(ms);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuEventElapsedTime\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuModuleLoad(void **m, const char *path) {
+    (void)path;
     if (gm_cpu_on()) return gm_cpu_fake(m);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuModuleLoad\n", lf); fclose(lf); }
@@ -6544,6 +6474,7 @@ extern "C" __declspec(dllexport) int cuLaunchCooperativeKernel(void *f,
         unsigned gx, unsigned gy, unsigned gz,
         unsigned bx, unsigned by, unsigned bz,
         unsigned shm, void *stream, void **params, void **extra) {
+    (void)shm; (void)stream;
     if (gm_cpu_on()) {
         int r = gm_cpu_ew_bin(params, 8);
         if (!r) return 0;
@@ -6644,6 +6575,7 @@ extern "C" __declspec(dllexport) int cuProfilerStop(...) {
   return 0;
 }
 extern "C" __declspec(dllexport) int cuCtxGetLimit(size_t *v, int lim) {
+    (void)lim;
     if (gm_cpu_on()) { if (v) *v = 8192; return 0; }
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuCtxGetLimit\n", lf); fclose(lf); }
@@ -6690,6 +6622,7 @@ extern "C" __declspec(dllexport) int cuDeviceGetP2PAttribute(...) {
   return 0;
 }
 extern "C" __declspec(dllexport) int cuDeviceGetDefaultMemPool(void **pool, int dev) {
+    (void)dev;
     if (gm_cpu_on()) return gm_cpu_fake(pool);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuDeviceGetDefaultMemPool\n", lf); fclose(lf); }
@@ -7881,18 +7814,17 @@ extern "C" __declspec(dllexport) int cuLibraryGetKernel(void **pk, void *lib, co
 static struct { uint64_t fake; char *name; } gm_names[GM_NAME_N];
 static unsigned gm_names_n = 0;
 static const char *gm_name_keep(uint64_t fake, const char *s, uint32_t n) {
-    unsigned i;
+    unsigned i, slot = gm_names_n;
     const char *ret = NULL;
     InitOnceExecuteOnce(&gm_tx_once, gm_tx_init_cb, NULL, NULL);
     EnterCriticalSection(&gm_tx);
-    for (i = 0; i < gm_names_n; i++)
-        if (gm_names[i].fake == fake) {
-            char *nn = (char *)malloc(n);
-            if (nn) { memcpy(nn, s, n); free(gm_names[i].name); gm_names[i].name = nn; ret = nn; }
-            LeaveCriticalSection(&gm_tx);
-            return ret;
-        }
-    if (gm_names_n < GM_NAME_N) {
+    for (i = 0; i < gm_names_n; i++) {
+        if (gm_names[i].fake == fake) { slot = i; break; }
+    }
+    if (slot < gm_names_n) {
+        char *nn = (char *)malloc(n);
+        if (nn) { memcpy(nn, s, n); free(gm_names[slot].name); gm_names[slot].name = nn; ret = nn; }
+    } else if (gm_names_n < GM_NAME_N) {
         char *nn = (char *)malloc(n);
         if (nn) { memcpy(nn, s, n); gm_names[gm_names_n].fake = fake; gm_names[gm_names_n].name = nn; gm_names_n++; ret = nn; }
     }
@@ -8186,6 +8118,7 @@ extern "C" __declspec(dllexport) int cuLibraryLoadData(void **plib, const void *
   return st ? st : 801;
 }
 extern "C" __declspec(dllexport) int cuLibraryLoadFromFile(void **l, const char *path) {
+    (void)path;
     if (gm_cpu_on()) return gm_cpu_fake(l);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuLibraryLoadFromFile\n", lf); fclose(lf); }
@@ -8462,6 +8395,7 @@ extern "C" __declspec(dllexport) int cuMemPoolExportPointer(...) {
   return 0;
 }
 extern "C" __declspec(dllexport) int cuMemPoolGetAccess(unsigned *flags, void *pool, void *loc) {
+    (void)pool; (void)loc;
     if (gm_cpu_on()) { if (flags) *flags = 3; return 0; }
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuMemPoolGetAccess\n", lf); fclose(lf); }
@@ -8473,6 +8407,7 @@ extern "C" __declspec(dllexport) int cuMemPoolImportPointer(...) {
   return 0;
 }
 extern "C" __declspec(dllexport) int cuMemPoolSetAccess(void *pool, const void *loc, unsigned flags) {
+    (void)pool; (void)loc; (void)flags;
     if (gm_cpu_on()) return 0;
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuMemPoolSetAccess\n", lf); fclose(lf); }
@@ -8726,6 +8661,7 @@ extern "C" __declspec(dllexport) int cuModuleGetTexRef(...) {
   return 0;
 }
 extern "C" __declspec(dllexport) int cuModuleLoadFatBinary(void **m, const void *img) {
+    (void)img;
     if (gm_cpu_on()) return gm_cpu_fake(m);
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuModuleLoadFatBinary\n", lf); fclose(lf); }
@@ -8846,12 +8782,14 @@ extern "C" __declspec(dllexport) int cuStreamEndCapture_ptsz(void *hStream, void
     return gm_stream_end_capture(hStream, phGraph);
 }
 extern "C" __declspec(dllexport) int cuStreamGetAttribute(void *s, int a, void *v) {
+    (void)s; (void)a;
     if (gm_cpu_on()) { if (v) *(unsigned long long*)v = 0; return 0; }
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuStreamGetAttribute\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuStreamGetAttribute_ptsz(void *s, int a, void *v) {
+    (void)s; (void)a;
     if (gm_cpu_on()) { if (v) *(unsigned long long*)v = 0; return 0; }
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuStreamGetAttribute_ptsz\n", lf); fclose(lf); }
@@ -8898,18 +8836,21 @@ extern "C" __declspec(dllexport) int cuStreamGetCaptureInfo_v2_ptsz(void *s, int
     return 0;
 }
 extern "C" __declspec(dllexport) int cuStreamGetCtx(void *s, void **c) {
+    (void)s;
     if (gm_cpu_on()) { if (c) *c = (void*)gm_current_ctx; return 0; }
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuStreamGetCtx\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuStreamGetFlags(void *s, unsigned *f) {
+    (void)s;
     if (gm_cpu_on()) { if (f) *f = 0; return 0; }
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuStreamGetFlags\n", lf); fclose(lf); }
   return 0;
 }
 extern "C" __declspec(dllexport) int cuStreamGetFlags_ptsz(void *s, unsigned *f) {
+    (void)s;
     if (gm_cpu_on()) { if (f) *f = 0; return 0; }
   FILE *lf = fopen(gm_miss_log_path(), "a");
   if (lf) { fputs("genenter cuStreamGetFlags_ptsz\n", lf); fclose(lf); }

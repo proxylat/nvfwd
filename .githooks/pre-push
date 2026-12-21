@@ -1,8 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-for s in tools/*.sh; do
-  bash -n "$s"
+if [ "${LAB_CHECK_ACTIVE:-0}" != "1" ] && command -v lab-check >/dev/null 2>&1; then
+  exec lab-check --full
+fi
+
+run_bash_syntax() {
+  for s in tools/*.sh tools/nvfwd-run; do
+    bash -n "$s"
+  done
+}
+
+run_py_checks() {
+  python3 -m py_compile tools/setup_deps.py
+  if [ "${LAB_CHECK_ACTIVE:-0}" != "1" ]; then
+    ruff check --no-cache tools/setup_deps.py
+    bandit -q -ll tools/setup_deps.py
+  fi
+}
+
+run_analyzer() {
+  gcc -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -Wformat=2 -Wformat-security \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE \
+    -fanalyzer -fsyntax-only host/*.c
+  gcc -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -Wformat=2 -Wformat-security \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIC \
+    -fanalyzer -fsyntax-only shim/*.c
+}
+
+run_ripwire() {
+  ripwire --lint \
+    --lint-select=unsafe-c-fn,weak-crypto,suspicious-semicolon,self-assign,unreachable-code,cache- \
+    host/ shim/
+}
+
+pids=()
+run_bash_syntax & pids+=($!)
+run_py_checks & pids+=($!)
+OUT_DIR=build-verify bash tools/build_host_linux.sh & pids+=($!)
+OUT_DIR=build-verify bash tools/build.sh & pids+=($!)
+run_analyzer & pids+=($!)
+run_ripwire & pids+=($!)
+
+for pid in "${pids[@]}"; do
+  wait "$pid"
 done
-python3 -m py_compile tools/setup_deps.py
-bash tools/build_host_linux.sh

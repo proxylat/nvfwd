@@ -127,7 +127,20 @@ static void mc_scan_toml_dir(int argc, char **argv)
         if (env && *env) path = env;
     }
     if (!path) path = "nvfwd.toml";
-    fp = fopen(path, "rb");
+    if (strstr(path, "..") != NULL) return;
+#ifdef _WIN32
+    {
+        char resolved[MAX_PATH];
+        if (!_fullpath(resolved, path, sizeof(resolved))) return;
+        fp = fopen(resolved, "rb");
+    }
+#else
+    {
+        char resolved[4096];
+        if (!realpath(path, resolved)) return;
+        fp = fopen(resolved, "rb");
+    }
+#endif
     if (!fp) return;
     while (fgets(line, sizeof(line), fp)) {
         char *p = line;
@@ -159,12 +172,23 @@ void mod_cache_set_def(uint32_t max_n)
 
 void mod_cache_set_dir(const char *dir)
 {
-    size_t len;
+    size_t len, i;
     if (mc_is_disabled_dir(dir)) {
         g_mc_dir[0] = '\0';
         return;
     }
+    if (strstr(dir, "..") != NULL) {
+        g_mc_dir[0] = '\0';
+        return;
+    }
     len = strlen(dir);
+    for (i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)dir[i];
+        if (ch < 0x20 || ch == 0x7f) {
+            g_mc_dir[0] = '\0';
+            return;
+        }
+    }
     if (len >= sizeof(g_mc_dir)) len = sizeof(g_mc_dir) - 1;
     memcpy(g_mc_dir, dir, len);
     g_mc_dir[len] = '\0';
@@ -209,9 +233,14 @@ void mod_cache_init(int argc, char **argv)
     g_mc_seq = 0;
     g_mc_hits = 0;
     g_mc_misses = 0;
-    if (g_mc_max > 0) {
-        g_mc_slots = (mc_slot_t *)calloc(g_mc_max, sizeof(mc_slot_t));
-        if (!g_mc_slots) g_mc_max = 0;
+    {
+        uint32_t nslots = g_mc_max;
+        if (nslots > MC_HARD_MAX) nslots = MC_HARD_MAX;
+        if (nslots > 0) {
+            g_mc_max = nslots;
+            g_mc_slots = (mc_slot_t *)calloc(MC_HARD_MAX, sizeof(mc_slot_t));
+            if (!g_mc_slots) g_mc_max = 0;
+        }
     }
     LeaveCriticalSection(&g_mc_cs);
 }
@@ -448,6 +477,51 @@ void mod_cache_get_stats(gm_mod_cache_stat_t *out)
     LeaveCriticalSection(&g_mc_cs);
 }
 
+#ifndef _WIN32
+static int mc_open_dir(void)
+{
+    char cwd[4096];
+    char resolved[4096];
+    size_t clen;
+    if (!g_mc_dir[0] || strstr(g_mc_dir, "..") != NULL) return -1;
+    if (!getcwd(cwd, sizeof(cwd))) return -1;
+    if (!realpath(g_mc_dir, resolved)) return -1;
+    clen = strlen(cwd);
+    if (strncmp(resolved, cwd, clen) != 0 ||
+        (resolved[clen] != '\0' && resolved[clen] != '/'))
+        return -1;
+    return open(resolved, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+}
+#endif
+
+static int mc_is_hex16(const char *s)
+{
+    int i;
+    for (i = 0; i < 16; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return 0;
+    }
+    return 1;
+}
+
+static int mc_valid_bin_name(const char *s)
+{
+    return s && strlen(s) == 20 && mc_is_hex16(s) && strcmp(s + 16, ".bin") == 0;
+}
+
+static int mc_valid_tmp_name(const char *s)
+{
+    const char *p;
+    if (!s || strlen(s) < 22 || !mc_is_hex16(s) || strncmp(s + 16, ".tmp.", 5) != 0)
+        return 0;
+    for (p = s + 21; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+    }
+    return 1;
+}
+
+#ifdef _WIN32
 static int mc_blob_path(uint64_t fnv64, char *out, size_t out_sz)
 {
     int n;
@@ -457,61 +531,127 @@ static int mc_blob_path(uint64_t fnv64, char *out, size_t out_sz)
     if (n < 0 || (size_t)n >= out_sz) return -1;
     return 0;
 }
+#endif
 
 void mod_cache_save_blob(uint64_t fnv64, uint64_t size, const void *buf)
 {
-    char path[MAX_PATH];
-    char tmp[MAX_PATH];
+    char bname[32];
+    char fname[64];
     FILE *fp;
     size_t written;
+    int n;
 
     if (!g_mc_cs_init || !g_mc_dir[0] || !buf || size == 0) return;
-    if (mc_blob_path(fnv64, path, sizeof(path)) != 0) return;
-    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
-
-    mc_ensure_dir();
-    if (snprintf(tmp, sizeof(tmp), "%s/%016llx.tmp.%lu", g_mc_dir,
+    n = snprintf(bname, sizeof(bname), "%016llx.bin", (unsigned long long)fnv64);
+    if (n < 0 || (size_t)n >= sizeof(bname) || !mc_valid_bin_name(bname)) return;
+    n = snprintf(fname, sizeof(fname), "%016llx.tmp.%lu",
                  (unsigned long long)fnv64,
-                 (unsigned long)GetCurrentThreadId()) >= (int)sizeof(tmp))
-        return;
+                 (unsigned long)GetCurrentThreadId());
+    if (n < 0 || (size_t)n >= sizeof(fname) || !mc_valid_tmp_name(fname)) return;
 
-    fp = fopen(tmp, "wb");
-    if (!fp) return;
-    written = fwrite(buf, 1, (size_t)size, fp);
-    if (fclose(fp) != 0 || written != (size_t)size) {
-        DeleteFileA(tmp);
-        return;
+#ifdef _WIN32
+    {
+        char path[MAX_PATH];
+        char tmp[MAX_PATH];
+        if (mc_blob_path(fnv64, path, sizeof(path)) != 0) return;
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
+
+        mc_ensure_dir();
+        if (snprintf(tmp, sizeof(tmp), "%s/%s", g_mc_dir, fname) >= (int)sizeof(tmp))
+            return;
+
+        fp = fopen(tmp, "wb");
+        if (!fp) return;
+        written = fwrite(buf, 1, (size_t)size, fp);
+        if (fclose(fp) != 0 || written != (size_t)size) {
+            DeleteFileA(tmp);
+            return;
+        }
+        if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING))
+            DeleteFileA(tmp);
     }
-    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING))
-        DeleteFileA(tmp);
+#else
+    {
+        struct stat st;
+        int dfd, fd;
+        mc_ensure_dir();
+        dfd = mc_open_dir();
+        if (dfd < 0) return;
+        if (fstatat(dfd, bname, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            close(dfd);
+            return;
+        }
+        fd = openat(dfd, fname, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd < 0) {
+            close(dfd);
+            return;
+        }
+        fp = fdopen(fd, "wb");
+        if (!fp) {
+            close(fd);
+            unlinkat(dfd, fname, 0);
+            close(dfd);
+            return;
+        }
+        written = fwrite(buf, 1, (size_t)size, fp);
+        if (fclose(fp) != 0 || written != (size_t)size) {
+            unlinkat(dfd, fname, 0);
+            close(dfd);
+            return;
+        }
+        if (renameat(dfd, fname, dfd, bname) != 0)
+            unlinkat(dfd, fname, 0);
+        close(dfd);
+    }
+#endif
 }
 
 int mod_cache_load_blob(uint64_t fnv64, uint64_t size, void **out_buf)
 {
-    char path[MAX_PATH];
-    FILE *fp;
+    char bname[32];
+    FILE *fp = NULL;
     __int64 fsz;
     uint8_t *buf;
     size_t nread;
+    int n;
 
     if (!out_buf) return 0;
     *out_buf = NULL;
     if (!g_mc_cs_init || !g_mc_dir[0] || size == 0) return 0;
     if (size > (uint64_t)(SIZE_MAX - 1)) return 0;
-    if (mc_blob_path(fnv64, path, sizeof(path)) != 0) return 0;
+    n = snprintf(bname, sizeof(bname), "%016llx.bin", (unsigned long long)fnv64);
+    if (n < 0 || (size_t)n >= sizeof(bname) || !mc_valid_bin_name(bname)) return 0;
 
-    fp = fopen(path, "rb");
+#ifdef _WIN32
+    {
+        char path[MAX_PATH];
+        if (mc_blob_path(fnv64, path, sizeof(path)) != 0) return 0;
+        fp = fopen(path, "rb");
+    }
+#else
+    {
+        int dfd = mc_open_dir();
+        if (dfd >= 0) {
+            int fd = openat(dfd, bname, O_RDONLY | O_NOFOLLOW);
+            close(dfd);
+            if (fd >= 0) {
+                fp = fdopen(fd, "rb");
+                if (!fp) close(fd);
+            }
+        }
+    }
+#endif
     if (!fp) return 0;
     if (_fseeki64(fp, 0, SEEK_END) != 0) {
         fclose(fp);
         return 0;
     }
     fsz = _ftelli64(fp);
-    if (fsz <= 0 || (uint64_t)fsz != size || _fseeki64(fp, 0, SEEK_SET) != 0) {
+    if (fsz <= 0 || (uint64_t)fsz != size || size >= SIZE_MAX || _fseeki64(fp, 0, SEEK_SET) != 0) {
         fclose(fp);
         return 0;
     }
-    buf = (uint8_t *)malloc((size_t)size + 1);
+    buf = (uint8_t *)calloc(1, (size_t)size + 1);
     if (!buf) {
         fclose(fp);
         return 0;
@@ -522,7 +662,6 @@ int mod_cache_load_blob(uint64_t fnv64, uint64_t size, void **out_buf)
         free(buf);
         return 0;
     }
-    buf[(size_t)size] = 0;
     if (mod_fnv64(buf, size) != fnv64) {
         free(buf);
         return 0;

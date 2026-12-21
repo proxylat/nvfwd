@@ -1047,7 +1047,7 @@ static int rcall(SOCKET s, void *buf, uint32_t n)
 {
     uint32_t got = 0;
     while (got < n) {
-        int r = recv(s, (char *)buf + got, (int)(n - got), 0);
+        int r = (int)recv(s, (char *)buf + got, (int)(n - got), 0);
         if (r <= 0)
             return -1;
         got += (uint32_t)r;
@@ -3437,8 +3437,8 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
 #endif
             if (!g3tbl && p_cuGetExportTable) {
                 const void **t = NULL;
-                gm_cu_uuid_t gid = {{0xd4,0x08,0x20,0x55,0xbd,0xe6,0x70,0x4b,
-                                     0x8d,0x34,0xba,0x12,0x3c,0x66,0xe1,0xf2}};
+                gm_cu_uuid_t gid = {{(char)0xd4,0x08,0x20,0x55,(char)0xbd,(char)0xe6,0x70,0x4b,
+                                     (char)0x8d,0x34,(char)0xba,0x12,0x3c,0x66,(char)0xe1,(char)0xf2}};
                 if (p_cuGetExportTable((const void **)&t, &gid) == 0 && t) g3tbl = (uint64_t *)t;
             }
             if (g3tbl && g3tbl[0] >= 16 && g3tbl[1]) {
@@ -3475,8 +3475,8 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
         r.status = GM_ERR_NOT_SUPPORTED;
         if (!g3t && p_cuGetExportTable) {
             const void **t = NULL;
-            gm_cu_uuid_t gid = {{0xd4,0x08,0x20,0x55,0xbd,0xe6,0x70,0x4b,
-                                 0x8d,0x34,0xba,0x12,0x3c,0x66,0xe1,0xf2}};
+            gm_cu_uuid_t gid = {{(char)0xd4,0x08,0x20,0x55,(char)0xbd,(char)0xe6,0x70,0x4b,
+                                 (char)0x8d,0x34,(char)0xba,0x12,0x3c,0x66,(char)0xe1,(char)0xf2}};
             if (p_cuGetExportTable((const void **)&t, &gid) == 0 && t) g3t = (uint64_t *)t;
         }
         if (g3t && g3t[0] >= 16) {
@@ -3745,7 +3745,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                     }
                     if ((q->flags & 2) && n1 >= 0x40 + 64 * 8) {
                         for (int k = 52; k < 64; k++) {
-                            uint64_t z = 0; memcpy(H1 + 0x40 + k * 8, &z, 8); nzr++;
+                            uint64_t z = 0; memcpy(H1 + 0x40 + (size_t)k * 8u, &z, 8); nzr++;
                         }
                     }
                     int ntr = 0; long nzt = 0;
@@ -3753,7 +3753,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                         /* TRUNC: single-device table (peer-count discriminator
                          * for the 709 = TOO_MANY_PEERS lead). */
                         for (int k = 1; k < 64; k++) {
-                            uint64_t z = 0; memcpy(H1 + 0x40 + k * 8, &z, 8); ntr++;
+                            uint64_t z = 0; memcpy(H1 + 0x40 + (size_t)k * 8u, &z, 8); ntr++;
                         }
                     }
                     if (q->flags & 16) {
@@ -3802,11 +3802,13 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                         static unsigned char *ob = NULL;
                         static uint32_t obcap = 0;
                         unsigned char *o2 = (q->flags & 4) ? (H1 + 24) : H2;
-                        if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
-                        if (n1 + n2 && !ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
-                        if ((n1 + n2) && !ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
-                        if (n1) memcpy(ob, H1, n1);
-                        if (o2) memcpy(ob + n1, o2, n2); else memset(ob + n1, 0, n2);
+                        if (n1 + n2) {
+                            if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
+                            if (!ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
+                            if (!ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
+                            if (n1) memcpy(ob, H1, n1);
+                            if (o2) memcpy(ob + n1, o2, n2); else memset(ob + n1, 0, n2);
+                        }
                         free(H1);
                         free(H2);
                         return reply(c, op, &r, sizeof r, ob, n1 + n2);
@@ -3888,11 +3890,13 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
                     {
                         static unsigned char *ob = NULL;
                         static uint32_t obcap = 0;
-                        if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
-                        if (n1 + n2 && !ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
-                        if ((n1 + n2) && !ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
-                        if (n1) memcpy(ob, H1, n1);
-                        if (n2 && H2) memcpy(ob + n1, H2, n2); else if (n2) memset(ob + n1, 0, n2);
+                        if (n1 + n2) {
+                            if (obcap < n1 + n2) { free(ob); ob = NULL; obcap = 0; }
+                            if (!ob) { ob = (unsigned char *)malloc(n1 + n2); if (ob) obcap = n1 + n2; }
+                            if (!ob) { free(H1); free(H2); return reply(c, op, &r, sizeof r, NULL, 0); }
+                            if (n1) memcpy(ob, H1, n1);
+                            if (n2 && H2) memcpy(ob + n1, H2, n2); else if (n2) memset(ob + n1, 0, n2);
+                        }
                         free(H1);
                         free(H2);
                         return reply(c, op, &r, sizeof r, ob, n1 + n2);
@@ -4385,12 +4389,12 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
         if (len >= sizeof(gm_req_native_guid_t)) {
             gm_req_native_guid_t *q = (gm_req_native_guid_t *)body;
             const unsigned char *g = body + sizeof(*q);
-            if (len >= sizeof(*q) + q->count * 16 && q->count <= 64) {
+            if (len >= sizeof(*q) + (size_t)q->count * 16u && q->count <= 64) {
                 uint32_t volatile i;
                 cnt = q->count;
                 for (i = 0; i < cnt; i++) {
                     const void *tbl0 = NULL; gm_cu_uuid_t id;
-                    memcpy(id.bytes, g + 16 * i, 16);
+                    memcpy(id.bytes, g + (size_t)i * 16u, 16);
                     out[i] = 0;
             #ifdef _WIN32
         if (!av_reg) { AddVectoredExceptionHandler(1, av_handler); av_reg = 1; }
@@ -4511,10 +4515,14 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
             if (want == 0 || want > GT_CHUNK) want = GT_CHUNK;
         }
         nlen = strlen(name);
-        if (nlen > 0 && nlen <= 64) {
+        if (nlen > 0 && nlen <= 64 && !strstr(name, "..")) {
             for (i = 0; i < nlen; i++) {
-                char ch = name[i];
-                if (ch == '/' || ch == '\\' || ch == ':') break;
+                unsigned char ch = (unsigned char)name[i];
+                int ok_ch = (ch >= 'A' && ch <= 'Z') ||
+                            (ch >= 'a' && ch <= 'z') ||
+                            (ch >= '0' && ch <= '9') ||
+                            ch == '.' || ch == '_' || ch == '-';
+                if (!ok_ch) break;
             }
             if (i == nlen &&
                 (!strncmp(name, "nvfwd_", 6) ||
@@ -4526,7 +4534,40 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
             rh.st = GM_ERR_BAD_MSG; rh._rsv = 0; rh.total = 0;
             return reply(c, op, &rh, sizeof rh, NULL, 0);
         }
-        fp = fopen(name, "rb");
+#ifdef _WIN32
+        {
+            char cwd_abs[MAX_PATH], target_abs[MAX_PATH];
+            size_t clen;
+            if (_fullpath(cwd_abs, ".", sizeof(cwd_abs)) &&
+                _fullpath(target_abs, name, sizeof(target_abs))) {
+                clen = strlen(cwd_abs);
+                while (clen > 0 && (cwd_abs[clen - 1] == '\\' || cwd_abs[clen - 1] == '/'))
+                    cwd_abs[--clen] = '\0';
+                if (clen > 0 && _strnicmp(target_abs, cwd_abs, clen) == 0 &&
+                    (target_abs[clen] == '\\' || target_abs[clen] == '/'))
+                    fp = fopen(target_abs, "rb");
+            }
+        }
+#else
+        {
+            char cwd_abs[4096], target_abs[4096];
+            size_t clen;
+            if (realpath(".", cwd_abs) && realpath(name, target_abs)) {
+                clen = strlen(cwd_abs);
+                while (clen > 1 && cwd_abs[clen - 1] == '/')
+                    cwd_abs[--clen] = '\0';
+                if ((clen == 1 && cwd_abs[0] == '/' && target_abs[0] == '/') ||
+                    (clen > 1 && strncmp(target_abs, cwd_abs, clen) == 0 &&
+                     target_abs[clen] == '/')) {
+                    int fd = openat(AT_FDCWD, name, O_RDONLY | O_NOFOLLOW);
+                    if (fd >= 0) {
+                        fp = fdopen(fd, "rb");
+                        if (!fp) close(fd);
+                    }
+                }
+            }
+        }
+#endif
         if (!fp) {
             rh.st = GM_ERR_NOT_SUPPORTED; rh._rsv = 0; rh.total = 0;
             return reply(c, op, &rh, sizeof rh, NULL, 0);
@@ -6929,7 +6970,7 @@ static int one(SOCKET c, gm_client_t *cl, uint32_t op, uint8_t *body,
     return reply(c, op, &st, sizeof st, NULL, 0);
 }
 
-#define GM_D2H_PIN_SZ (2u * 1024u * 1024u)
+#define GM_D2H_PIN_SZ 0x00200000u
 static __thread void *tl_d2h_pin = NULL;
 static __thread int tl_d2h_is_pin = 0;
 
@@ -6999,7 +7040,7 @@ static int rx_read(SOCKET s, gm_rx_t *rx, void *dst, uint32_t n)
         } else
 #endif
         {
-            int got = recv(s, (char *)rx->buf, (int)GM_RX_BUF_SZ, 0);
+            int got = (int)recv(s, (char *)rx->buf, (int)GM_RX_BUF_SZ, 0);
             if (got <= 0)
                 return -1;
             rx->pos = 0;
